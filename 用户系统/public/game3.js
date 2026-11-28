@@ -459,8 +459,12 @@ async function submitReport(){
 }
 function loadProfile(username){
   const el=document.getElementById('profile-content');
-  apiFetch('/api/profile/'+encodeURIComponent(username)).then(u=>{
-    const isMe=username===currentUser;
+  const isMe=username===currentUser;
+  // 本人额外拉 /api/me 取绑定邮箱与无密码状态（profile 公开接口不返回 email）
+  Promise.all([
+    apiFetch('/api/profile/'+encodeURIComponent(username)),
+    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false})):Promise.resolve(null)
+  ]).then(([u,me])=>{
     el.innerHTML=`<div class="profile-header"><div class="avatar">${escapeHtml(u.username[0].toUpperCase())}</div><div><div class="profile-name">${escapeHtml(u.username)}</div><div class="profile-date">注册于 ${new Date(u.createdAt).toLocaleDateString('zh-CN')}</div></div></div>
     <div class="stat-grid"><div class="stat-box stat-wins"><div class="stat-val">${u.wins}</div><div class="stat-label">胜</div></div><div class="stat-box stat-losses"><div class="stat-val">${u.losses}</div><div class="stat-label">负</div></div><div class="stat-box"><div class="stat-val">${u.games}</div><div class="stat-label">总场</div></div><div class="stat-box stat-rate"><div class="stat-val">${u.winRate}%</div><div class="stat-label">胜率</div></div></div>
     <div class="profile-label" style="margin-top:4px;">棋类积分</div>
@@ -483,12 +487,26 @@ function loadProfile(username){
           <input type="password" id="username-pw" placeholder="输入密码确认" class="profile-input">
           <button onclick="changeUsername()" class="profile-btn-primary">修改用户名</button>
         </div>
-        <div style="margin-bottom:16px;">
+        <div style="margin-bottom:14px;">
           <label class="profile-label">修改密码</label>
           <input type="password" id="old-pw" placeholder="原密码" class="profile-input">
           <input type="password" id="new-pw" placeholder="新密码" class="profile-input">
           <input type="password" id="new-pw2" placeholder="确认新密码" class="profile-input">
           <button onclick="changePassword()" class="profile-btn-primary">修改密码</button>
+        </div>
+        <div style="margin-bottom:14px;">
+          <label class="profile-label">绑定邮箱${me&&me.email?`（已绑定：${escapeHtml(me.email)}）`:'（未绑定）'}</label>
+          <input type="text" id="bind-email" placeholder="邮箱地址" maxlength="64" class="profile-input">
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="bind-code" placeholder="验证码" maxlength="6" class="profile-input" style="flex:1;min-width:0;margin-bottom:0;">
+            <button id="bind-send-btn" onclick="sendBindCode()" class="profile-btn-primary" style="width:auto;padding:0 12px;white-space:nowrap;margin-bottom:0;">发送验证码</button>
+          </div>
+          <button onclick="bindEmail()" class="profile-btn-primary" style="margin-top:8px;">${me&&me.email?'换绑邮箱':'绑定邮箱'}</button>
+        </div>
+        <div style="margin-bottom:14px;">
+          <label class="profile-label">无密码登录（当前：${me&&me.passwordless?'已开启':'已关闭'}）</label>
+          <p style="font-size:12px;color:var(--text-muted);margin:4px 0 8px;">开启后可用「邮箱+验证码」登录，无需密码；需先绑定邮箱</p>
+          <button onclick="togglePasswordless()" class="profile-btn-primary">${me&&me.passwordless?'关闭无密码登录':'开启无密码登录'}</button>
         </div>
         <div id="settings-msg" style="text-align:center;font-size:13px;min-height:18px;margin-bottom:8px;"></div>
         <button onclick="deleteAccount()" class="profile-btn-danger">注销账号</button>
@@ -747,6 +765,33 @@ async function changePassword(){
   if(r.error)return settingsMsg(r.error,false);
   settingsMsg('密码修改成功',true);
   document.getElementById('old-pw').value='';document.getElementById('new-pw').value='';document.getElementById('new-pw2').value='';
+  }catch(e){settingsMsg(e.message,false)}
+}
+// ---- 绑定 / 换绑邮箱（bind 场景已登录，不走 Turnstile） ----
+async function sendBindCode(){
+  const email=document.getElementById('bind-email').value.trim();
+  const d=await sendCodeFlow('bind',email,document.getElementById('bind-send-btn'));
+  settingsMsg(d.error||'验证码已发送，请查收',!d.error);
+}
+async function bindEmail(){
+  const email=document.getElementById('bind-email').value.trim();
+  const code=document.getElementById('bind-code').value.trim();
+  if(!email||!code)return settingsMsg('请输入邮箱和验证码',false);
+  try{const r=await apiFetch('/api/bind-email',{method:'POST',body:JSON.stringify({email,code})});
+  settingsMsg(r.error||'绑定成功',!r.error);
+  if(!r.error){document.getElementById('bind-email').value='';document.getElementById('bind-code').value='';loadProfile(currentUser);}
+  }catch(e){settingsMsg(e.message,false)}
+}
+// ---- 无密码模式开关 ----
+async function togglePasswordless(){
+  try{
+    const me=await apiFetch('/api/me');
+    if(!me.email)return settingsMsg('请先绑定邮箱',false);
+    const enable=!me.passwordless;
+    if(enable&&!confirm('开启无密码登录？之后可用「邮箱+验证码」登录、无需密码。建议仅在个人设备开启。'))return;
+    const r=await apiFetch('/api/toggle-passwordless',{method:'POST',body:JSON.stringify({enable})});
+    settingsMsg(r.error||(enable?'无密码登录已开启':'无密码登录已关闭'),!r.error);
+    if(!r.error)loadProfile(currentUser);
   }catch(e){settingsMsg(e.message,false)}
 }
 async function deleteAccount(){

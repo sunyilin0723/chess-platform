@@ -184,23 +184,99 @@ async function apiFetch(path,opts){
 async function doLogin(){
   const username=document.getElementById('login-user').value.trim();
   const password=document.getElementById('login-pw').value;
-  if(!username||!password)return authError('请输入用户名和密码');
-  try{const d=await apiFetch('/api/login',{method:'POST',body:JSON.stringify({username,password})});
+  const code=document.getElementById('login-code').value.trim();
+  if(!username)return authError('请输入用户名或邮箱');
+  if(loginCodeMode){if(!code)return authError('请输入验证码');}
+  else if(!password)return authError('请输入密码');
+  try{const d=await apiFetch('/api/login',{method:'POST',body:JSON.stringify(loginCodeMode?{username,code}:{username,password})});
   if(d.error)return authError(d.error);
   token=d.token;currentUser=d.username;localStorage.setItem('gomoku_token',token);localStorage.setItem('gomoku_user',currentUser);
   sessionStorage.removeItem('guest_session');guestMode=false;setGuestUI(false);
   document.getElementById('lobby-greeting').textContent='欢迎，'+currentUser;loadNotifs();showView('lobby');
   }catch(e){authError(e.message)}
 }
+// ---- 邮箱验证码（注册/登录/找回共用） ----
+let loginCodeMode=false;
+function toggleLoginCodeMode(){
+  loginCodeMode=!loginCodeMode;
+  document.getElementById('login-pw').style.display=loginCodeMode?'none':'';
+  document.getElementById('login-code-row').style.display=loginCodeMode?'block':'none';
+  document.getElementById('login-mode-link').textContent=loginCodeMode?'密码登录':'验证码登录';
+  document.getElementById('auth-error').textContent='';
+  if(loginCodeMode)ensureTurnstile('login','login-turnstile');
+}
+// 发码通用：60s 倒计时；widgetName 有值则带 Turnstile token
+async function sendCodeFlow(scene,email,btn,widgetName){
+  email=(email||'').trim();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'邮箱格式不正确'};
+  let turnstileToken='';
+  if(widgetName){
+    turnstileToken=getTurnstileToken(widgetName);
+    if(window.turnstile&&_turnstileWidgets[widgetName]!==undefined&&!turnstileToken)return {error:'请先完成人机验证'};
+  }
+  try{
+    const d=await apiFetch('/api/send-code',{method:'POST',body:JSON.stringify({email,scene,turnstileToken})});
+    if(d.error){if(widgetName)resetTurnstile(widgetName);return {error:d.error};}
+    let n=60;btn.disabled=true;btn.textContent='60秒';
+    const timer=setInterval(()=>{
+      if(--n<=0){clearInterval(timer);btn.disabled=false;btn.textContent='发送验证码';return;}
+      btn.textContent=n+'秒';
+    },1000);
+    return {};
+  }catch(e){if(widgetName)resetTurnstile(widgetName);return {error:e.message}}
+}
+async function sendLoginCode(){
+  const d=await sendCodeFlow('login',document.getElementById('login-user').value,document.getElementById('login-send-btn'),'login');
+  if(d.error)authError(d.error);else authError('验证码已发送，请查收');
+}
+async function sendRegisterCode(){
+  const d=await sendCodeFlow('register',document.getElementById('reg-email').value,document.getElementById('reg-send-btn'),'register');
+  if(d.error){authError(d.error);resetTurnstile('register');}else authError('验证码已发送，请查收');
+}
+// ---- 忘记密码 ----
+function forgotPw(){
+  document.getElementById('forgot-pw-dialog').style.display='flex';
+  document.getElementById('fp-error').textContent='';
+  ensureTurnstile('reset','fp-turnstile');
+}
+function closeForgotPw(){document.getElementById('forgot-pw-dialog').style.display='none'}
+async function sendResetCode(){
+  const d=await sendCodeFlow('reset',document.getElementById('fp-email').value,document.getElementById('fp-send-btn'),'reset');
+  const el=document.getElementById('fp-error');
+  if(d.error){el.textContent=d.error;el.style.color='var(--accent-red)';resetTurnstile('reset');}
+  else{el.textContent='验证码已发送，请查收';el.style.color='#2ecc71';}
+}
+async function doForgotPw(){
+  const email=document.getElementById('fp-email').value.trim();
+  const code=document.getElementById('fp-code').value.trim();
+  const pw=document.getElementById('fp-pw').value;
+  const pw2=document.getElementById('fp-pw2').value;
+  const el=document.getElementById('fp-error');
+  const fail=m=>{el.textContent=m;el.style.color='var(--accent-red)';};
+  if(!email||!code)return fail('请输入邮箱和验证码');
+  if(!pw||pw.length<4)return fail('新密码至少4位');
+  if(pw!==pw2)return fail('两次输入的密码不一致');
+  try{
+    const d=await apiFetch('/api/forgot-password',{method:'POST',body:JSON.stringify({email,code,newPassword:pw})});
+    if(d.error){fail(d.error);resetTurnstile('reset');return;}
+    closeForgotPw();
+    document.getElementById('fp-email').value='';document.getElementById('fp-code').value='';document.getElementById('fp-pw').value='';document.getElementById('fp-pw2').value='';
+    switchTab('login');authError('密码已重置，请用新密码登录');
+  }catch(e){fail(e.message);resetTurnstile('reset');}
+}
 async function doRegister(){
   const username=document.getElementById('reg-user').value.trim();
   const password=document.getElementById('reg-pw').value;
   const password2=document.getElementById('reg-pw2').value;
+  const email=document.getElementById('reg-email').value.trim();
+  const code=document.getElementById('reg-code').value.trim();
   if(!username||!password)return authError('请输入用户名和密码');
   if(password!==password2)return authError('两次密码不一致');
+  if(email&&!code)return authError('填写邮箱后需输入验证码');
+  // 带邮箱注册：人机验证已在发码环节完成（token 一次性），此处不再要求
   const turnstileToken=getTurnstileToken('register');
-  if(window.turnstile&&_turnstileWidgets['register']!==undefined&&!turnstileToken)return authError('请先完成人机验证');
-  try{const d=await apiFetch('/api/register',{method:'POST',body:JSON.stringify({username,password,turnstileToken})});
+  if(!email&&window.turnstile&&_turnstileWidgets['register']!==undefined&&!turnstileToken)return authError('请先完成人机验证');
+  try{const d=await apiFetch('/api/register',{method:'POST',body:JSON.stringify({username,password,turnstileToken,...(email?{email,code}:{})})});
   if(d.error){resetTurnstile('register');return authError(d.error);}
   token=d.token;currentUser=d.username;localStorage.setItem('gomoku_token',token);localStorage.setItem('gomoku_user',currentUser);
   sessionStorage.removeItem('guest_session');guestMode=false;setGuestUI(false);

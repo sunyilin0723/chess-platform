@@ -66,6 +66,7 @@ const { createGomokuBoard, checkGomokuWin, getAIMove: gomokuAI, isForbiddenMove 
 const { createGoBoard, getGoLiberties, goRemoveCaptures, goCountTerritory, getAIMove: goAI } = require('./game/go');
 const { createChessBoard, getChessMoves, chessFindKing, chessIsAttacked, chessInCheck, chessHasLegalMove, getAIMove: chessAI } = require('./game/chess');
 const { createIntlChessBoard, intlPieceColor, getIntlChessLegalMoves, intlHasLegalMoves, makeIntlMove, intlCheck, intlCheckmate, intlStalemate, intlPositionKey, intlUpdateDrawState, intlGetAIMove } = require('./game/intl_chess');
+const { sendCode, verifyCode, normEmail } = require('./email_codes');
 
 // 中间件
 app.use((req, res, next) => {
@@ -452,6 +453,38 @@ app.get('/api/turnstile-key', (req, res) => {
   res.json({ siteKey: process.env.TURNSTILE_SITE_KEY || '' });
 });
 
+// ==================== 邮箱验证码发送 ====================
+app.post('/api/send-code', async (req, res) => {
+  try {
+    const { email, scene, turnstileToken } = req.body || {};
+    const em = normEmail(email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
+    if (!['register', 'bind', 'reset', 'login'].includes(scene)) return res.json({ error: '无效场景' });
+    if (scene === 'bind') {
+      // 绑定场景需登录态（内联校验，其余场景走 Turnstile）
+      const t = await Token.findOne({ token: (req.headers.authorization || '').replace('Bearer ', '') });
+      if (!t) return res.status(401).json({ error: '未登录' });
+      const me = await User.findOne({ username: t.username });
+      if (me && me.email === em) return res.json({ error: '该邮箱已绑定' });
+    } else {
+      if (!(await verifyTurnstile(turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
+      if (scene === 'register') {
+        const exists = await User.findOne({ email: em });
+        if (exists) return res.json({ error: '该邮箱已注册' });
+      } else if (scene === 'login') {
+        const u = await User.findOne({ email: em });
+        if (!u || !u.passwordless) return res.json({ error: '该邮箱未开启无密码登录' });
+      } else if (scene === 'reset') {
+        // 防枚举：邮箱不存在也返回成功（静默不发信）
+        const u = await User.findOne({ email: em });
+        if (!u) return res.json({ ok: true });
+      }
+    }
+    await sendCode(em, scene);
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
 // ==================== 游客票据（免注册模式） ====================
 // 纯内存不落库：主动进房每次都要人机验证；断线重连凭票据+grace座位免验
 const guestTickets = new Map(); // 规范化昵称 → { ticket, exp }
@@ -469,33 +502,54 @@ function guestTicketPayload(ws, name) {
 // ==================== 认证路由 ====================
 app.post('/api/register', async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { username, password, email, code } = req.body;
     if (!username || !password) return res.json({ error: '请输入用户名和密码' });
     if (username.length < 2 || username.length > 10) return res.json({ error: '用户名2-10个字符' });
     if (/^AI \((简单|普通|困难)\)$/.test(username)) return res.json({ error: '不可使用系统AI名称' });
     if (password.length < 4) return res.json({ error: '密码至少4位' });
-    if (!(await verifyTurnstile(req.body.turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
+    const em = normEmail(email);
+    // Turnstile token 一次性：带邮箱注册时人机验证已在发码环节完成，此处不能再验同一 token
+    if (!em && !(await verifyTurnstile(req.body.turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
+    if (em) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
+      if (!verifyCode(em, 'register', code)) return res.json({ error: '验证码错误或已过期' });
+      const emailExists = await User.findOne({ email: em });
+      if (emailExists) return res.json({ error: '该邮箱已注册' });
+    }
     const exists = await User.findOne({ username });
     if (exists) return res.json({ error: '用户名已存在' });
     const hashedPw = await hashPw(password);
-    const user = await User.create({ username, password: hashedPw });
+    const user = await User.create({ username, password: hashedPw, ...(em ? { email: em } : {}) });
     const token = genToken();
     await Token.create({ token, username });
     res.json({ token, username });
-  } catch (e) { res.json({ error: e.message }); }
+  } catch (e) {
+    if (e && e.code === 11000) return res.json({ error: '该邮箱已注册' });
+    res.json({ error: e.message });
+  }
 });
 
 app.post('/api/login', async (req, res) => {
   try {
-    const { username, password } = req.body;
-    const user = await User.findOne({ username });
+    const { username, password, code } = req.body;
+    const id = String(username || '').trim();
+    // 标识解析：用户名优先；未命中且含 @ 再按邮箱查
+    let user = await User.findOne({ username: id });
+    if (!user && id.includes('@')) user = await User.findOne({ email: normEmail(id) });
     if (!user) return res.json({ error: '用户不存在' });
-    if (user.deletedAt) return res.json({ error: '账号已注销' });
-    const ok = await verifyPw(user.password, password);
-    if (!ok) return res.json({ error: '密码错误' });
+    // 无密码模式：已开启且带验证码 → 验证码替代密码
+    const useCode = user.passwordless && code != null && code !== '';
+    if (useCode) {
+      if (!user.email || !verifyCode(user.email, 'login', code)) return res.json({ error: '验证码错误或已过期' });
+    } else {
+      const ok = await verifyPw(user.password, password);
+      if (!ok) return res.json({ error: '密码错误' });
+    }
+    // 软删除账号凭正确密码/验证码重新登录成功 → 自动恢复正常状态
+    if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
     const token = genToken();
-    await Token.create({ token, username });
-    res.json({ token, username });
+    await Token.create({ token, username: user.username });
+    res.json({ token, username: user.username, passwordless: !!user.passwordless });
   } catch (e) { res.json({ error: e.message }); }
 });
 
@@ -513,7 +567,7 @@ app.get('/api/me', async (req, res) => {
   if (!t) return res.status(401).json({ error: '未登录' });
   const user = await User.findOne({ username: t.username });
   if (!user || user.deletedAt) return res.status(401).json({ error: '用户不存在' });
-  res.json({ username: t.username });
+  res.json({ username: t.username, email: user.email || '', passwordless: !!user.passwordless });
 });
 
 // ==================== 用户认证中间件 ====================
@@ -544,7 +598,7 @@ app.get('/api/leaderboard', async (req, res) => {
 app.get('/api/profile/:username', async (req, res) => {
   const u = await User.findOne({ username: req.params.username }).lean();
   if (!u) return res.status(404).json({ error: '用户不存在' });
-  const { password, ...info } = u;
+  const { password, email, ...info } = u; // email 仅本人可用（/api/me），不公开
   info.username = req.params.username;
   info.winRate = u.games > 0 ? Math.round(u.wins / u.games * 100) : 0;
   info.deleted = !!u.deletedAt;
@@ -631,6 +685,51 @@ app.post('/api/change-password', authMiddleware, async (req, res) => {
   const hashedPw = await hashPw(newPassword);
   await User.updateOne({ username: req.username }, { password: hashedPw });
   res.json({ ok: true });
+});
+
+// ==================== 绑定 / 换绑邮箱 ====================
+app.post('/api/bind-email', authMiddleware, async (req, res) => {
+  try {
+    const { email, code } = req.body || {};
+    const em = normEmail(email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
+    if (!verifyCode(em, 'bind', code)) return res.json({ error: '验证码错误或已过期' });
+    const other = await User.findOne({ email: em });
+    if (other && other.username !== req.username) return res.json({ error: '该邮箱已被其他账号绑定' });
+    await User.updateOne({ username: req.username }, { email: em });
+    res.json({ ok: true, email: em });
+  } catch (e) {
+    if (e && e.code === 11000) return res.json({ error: '该邮箱已被其他账号绑定' });
+    res.json({ error: e.message });
+  }
+});
+
+// ==================== 忘记密码（已绑邮箱验证码重置） ====================
+app.post('/api/forgot-password', async (req, res) => {
+  try {
+    const { email, code, newPassword } = req.body || {};
+    const em = normEmail(email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
+    if (!newPassword || newPassword.length < 4) return res.json({ error: '新密码至少4位' });
+    const user = await User.findOne({ email: em });
+    // 统一错误防枚举（不区分「邮箱不存在」与「验证码错误」）
+    if (!user || !verifyCode(em, 'reset', code)) return res.json({ error: '验证码错误或已过期' });
+    await User.updateOne({ username: user.username }, { password: await hashPw(newPassword) });
+    await Token.deleteMany({ username: user.username }); // 重置密码后吊销全部登录态
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ==================== 无密码模式开关 ====================
+app.post('/api/toggle-passwordless', authMiddleware, async (req, res) => {
+  try {
+    const { enable } = req.body || {};
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    if (enable && !user.email) return res.json({ error: '请先绑定邮箱' });
+    await User.updateOne({ username: req.username }, { passwordless: !!enable });
+    res.json({ ok: true, passwordless: !!enable });
+  } catch (e) { res.json({ error: e.message }); }
 });
 
 // ==================== 注销账号 ====================

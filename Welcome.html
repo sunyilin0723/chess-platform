@@ -182,7 +182,14 @@ SITE_URL=
 <span class="cm"># HTTPS（可选）：Cloudflare Origin Certificate，配了就在 443 走 HTTPS</span>
 <span class="cm"># 留空 = HTTP 启动，本地开发不用配</span>
 SSL_CERT_PATH=
-SSL_KEY_PATH=</pre>
+SSL_KEY_PATH=
+<span class="cm"># 邮箱验证码（选填，留空 = 邮件功能不可用：验证码注册/绑定邮箱/忘记密码/无密码登录）</span>
+<span class="cm"># QQ 邮箱示例：SMTP_HOST=smtp.qq.com  SMTP_PORT=465  SMTP_PASS=你的授权码</span>
+SMTP_HOST=
+SMTP_PORT=
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=</pre>
   <div class="warn">⚠️ <b>别把 .env 提交进 git</b>：它已被 <code>.gitignore</code> 排除，保持这样即可，密钥泄露会导致他人冒用你的管理员账号。</div>
   <table>
     <tr><th>变量</th><th>必填</th><th>说明</th></tr>
@@ -196,6 +203,11 @@ SSL_KEY_PATH=</pre>
     <tr><td><code>SITE_URL</code></td><td>可选</td><td>对外域名，<b>不带端口</b>（如 <code>https://chess.example.com</code>），部署到公网时填</td></tr>
     <tr><td><code>SSL_CERT_PATH</code></td><td>可选</td><td>Origin 证书路径（相对项目根目录，如 <code>certs/origin.pem</code>）；填写后游戏服在 443 提供 <b>HTTPS</b>，留空走 HTTP</td></tr>
     <tr><td><code>SSL_KEY_PATH</code></td><td>可选</td><td>私钥路径（如 <code>certs/origin.key</code>），与上一项成对使用；<b>私钥别提交进 git</b>（已加入 .gitignore）</td></tr>
+    <tr><td><code>SMTP_HOST</code></td><td>可选</td><td>发信 SMTP 服务器（如 <code>smtp.qq.com</code>）；<b>留空 = 邮件功能不可用</b>（验证码注册/绑定/找回密码/无密码登录）</td></tr>
+    <tr><td><code>SMTP_PORT</code></td><td>可选</td><td>SMTP 端口，SSL 常用 <code>465</code>，留空默认 465</td></tr>
+    <tr><td><code>SMTP_USER</code></td><td>可选</td><td>SMTP 登录账号（通常是发信邮箱）</td></tr>
+    <tr><td><code>SMTP_PASS</code></td><td>可选</td><td>SMTP 授权码（QQ/163 在邮箱设置里生成，不是登录密码）</td></tr>
+    <tr><td><code>SMTP_FROM</code></td><td>可选</td><td>发件人显示名，留空用 <code>SMTP_USER</code></td></tr>
   </table>
   <div class="tip">💡 <b>最简配置</b>：本地跑通只需填 <code>MONGO_URI</code>、<code>ADMIN_USERNAME</code>、<code>ADMIN_PASSWORD</code>、<code>ADMIN_KEY</code> 四项，其余留默认/留空即可。</div>
 </section>

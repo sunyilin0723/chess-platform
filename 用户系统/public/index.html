@@ -63,14 +63,32 @@
         <button id="tab-register" onclick="switchTab('register')">注册</button>
       </div>
       <div id="form-login">
-        <input type="text" id="login-user" placeholder="用户名" maxlength="10">
+        <input type="text" id="login-user" placeholder="用户名或邮箱" maxlength="64">
         <input type="password" id="login-pw" placeholder="密码">
+        <div id="login-code-row" style="display:none">
+          <div style="display:flex;gap:8px">
+            <input type="text" id="login-code" placeholder="邮箱验证码" maxlength="6" style="flex:1;min-width:0">
+            <button id="login-send-btn" onclick="sendLoginCode()" style="width:auto;padding:0 12px;white-space:nowrap;font-size:13px">发送验证码</button>
+          </div>
+          <div id="login-turnstile" style="margin:10px 0"></div>
+        </div>
         <button onclick="doLogin()">登录</button>
+        <div style="display:flex;justify-content:space-between;margin-top:10px;font-size:13px">
+          <a href="javascript:void(0)" onclick="forgotPw()" style="color:var(--accent-blue);text-decoration:none">忘记密码</a>
+          <a href="javascript:void(0)" onclick="toggleLoginCodeMode()" id="login-mode-link" style="color:var(--accent-blue);text-decoration:none">验证码登录</a>
+        </div>
       </div>
       <div id="form-register" style="display:none">
         <input type="text" id="reg-user" placeholder="用户名（2-10个字符）" maxlength="10">
         <input type="password" id="reg-pw" placeholder="密码（至少4位）">
         <input type="password" id="reg-pw2" placeholder="确认密码">
+        <input type="text" id="reg-email" placeholder="邮箱（选填，填写后需验证码）" maxlength="64" oninput="document.getElementById('reg-code-row').style.display=this.value.trim()?'block':'none'">
+        <div id="reg-code-row" style="display:none">
+          <div style="display:flex;gap:8px">
+            <input type="text" id="reg-code" placeholder="邮箱验证码" maxlength="6" style="flex:1;min-width:0">
+            <button id="reg-send-btn" onclick="sendRegisterCode()" style="width:auto;padding:0 12px;white-space:nowrap;font-size:13px">发送验证码</button>
+          </div>
+        </div>
         <div id="register-turnstile" style="margin-bottom:12px"></div>
         <button onclick="doRegister()">注册</button>
       </div>
@@ -78,6 +96,27 @@
       <div style="margin-top:14px;border-top:1px solid var(--border-color);padding-top:14px">
         <button onclick="startGuestMode()" style="width:100%;padding:10px;font-size:14px;border:1px dashed var(--border-color);border-radius:8px;background:transparent;color:var(--text-secondary);cursor:pointer;">🎮 游客试玩（免注册，仅人机对战）</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 忘记密码弹窗 -->
+<div id="forgot-pw-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:270;justify-content:center;align-items:center">
+  <div style="background:var(--bg-card);border-radius:12px;padding:28px 32px;width:360px;max-width:92vw;text-align:center">
+    <h3 style="font-size:18px;margin-bottom:8px;">找回密码</h3>
+    <p style="color:var(--text-muted);font-size:13px;margin-bottom:14px;">输入绑定的邮箱获取验证码，设置新密码</p>
+    <input id="fp-email" type="text" maxlength="64" placeholder="绑定的邮箱" style="width:100%;padding:10px 12px;font-size:14px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-input);color:var(--text-primary);outline:none;margin-bottom:10px">
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <input id="fp-code" type="text" maxlength="6" placeholder="验证码" style="flex:1;min-width:0;padding:10px 12px;font-size:14px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-input);color:var(--text-primary);outline:none">
+      <button id="fp-send-btn" onclick="sendResetCode()" style="width:auto;padding:0 12px;white-space:nowrap;font-size:13px">发送验证码</button>
+    </div>
+    <div id="fp-turnstile" style="margin-bottom:10px"></div>
+    <input id="fp-pw" type="password" placeholder="新密码（至少4位）" style="width:100%;padding:10px 12px;font-size:14px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-input);color:var(--text-primary);outline:none;margin-bottom:10px">
+    <input id="fp-pw2" type="password" placeholder="确认新密码" style="width:100%;padding:10px 12px;font-size:14px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-input);color:var(--text-primary);outline:none;margin-bottom:10px">
+    <div id="fp-error" style="font-size:12px;min-height:16px;color:var(--accent-red);margin-bottom:10px"></div>
+    <div style="display:flex;gap:10px">
+      <button onclick="closeForgotPw()" style="flex:1;padding:10px;border:none;border-radius:8px;background:var(--bg-input);color:var(--text-secondary);cursor:pointer;font-size:14px">取消</button>
+      <button onclick="doForgotPw()" style="flex:1;padding:10px;border:none;border-radius:8px;background:var(--accent-blue);color:#fff;cursor:pointer;font-size:14px">重置密码</button>
     </div>
   </div>
 </div>
@@ -344,8 +383,8 @@ if('serviceWorker' in navigator&&(location.protocol==='https:'||location.protoco
   window.addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js').catch(()=>{})});
 }
 </script>
-<script src="game.js?v=16"></script>
+<script src="game.js?v=17"></script>
 <script src="game2.js?v=17"></script>
-<script src="game3.js?v=16"></script>
+<script src="game3.js?v=17"></script>
 </body>
 </html>

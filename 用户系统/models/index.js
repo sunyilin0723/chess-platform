@@ -4,6 +4,10 @@ const mongoose = require('mongoose');
 const userSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true },
   password: { type: String, required: true },
+  // 绑定邮箱（sparse unique：无邮箱的文档不进索引；禁止 default:null，null 会撞唯一索引）
+  email: { type: String, unique: true, sparse: true },
+  // 无密码模式：开启后可用「邮箱+验证码」登录
+  passwordless: { type: Boolean, default: false },
   wins: { type: Number, default: 0 },
   losses: { type: Number, default: 0 },
   games: { type: Number, default: 0 },
