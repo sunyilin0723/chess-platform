@@ -36,8 +36,10 @@
 - 注册/登录（Argon2密码加密）
 - **邮箱体系**（需配置 `.env` 的 `SMTP_*`，留空则邮件功能返回「未配置」）：
   - 邮箱验证码注册（邮箱选填，填了必须验证码）
-  - 登录支持用户名或邮箱；已绑邮箱且开启无密码模式的用户可用「邮箱+验证码」登录
+  - 登录支持用户名或邮箱；**绑定了邮箱即可用「邮箱+验证码」登录**
   - 个人页可绑定/换绑邮箱；忘记密码凭已绑邮箱验证码重置（重置后吊销全部登录态）
+  - 无密码模式：**开/关均需邮箱验证码**；开启后禁用密码登录，关闭时必须重新设置密码
+  - **Passkey（WebAuthn）**：登录页指纹/面容/Windows Hello 一键登录；个人页可添加/删除（最多10个），依赖 `@simplewebauthn/server`（未安装时服务器可启动，调用接口才报错）
 - **Elo 天梯积分**
   - 四种棋类分开计分（五子棋/围棋/中国象棋/国际象棋各自独立）
   - 初始 1200 分，K=32；平局双方按 S=0.5 结算
@@ -383,11 +385,16 @@ node server.js
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | /api/register | 注册（可带 email+code 邮箱验证码） |
-| POST | /api/login | 登录（用户名或邮箱；passwordless 开启时可用 code 免密登录） |
-| POST | /api/send-code | 发送邮箱验证码（scene: register/bind/reset/login） |
+| POST | /api/login | 登录（用户名或邮箱；绑邮箱可用 code 验证码登录；无密码模式开启时禁用密码登录） |
+| POST | /api/send-code | 发送邮箱验证码（scene: register/bind/reset/login/passwordless） |
 | POST | /api/bind-email | 绑定/换绑邮箱（需登录） |
 | POST | /api/forgot-password | 忘记密码（邮箱验证码重置，吊销全部 token） |
-| POST | /api/toggle-passwordless | 开关无密码登录（需先绑邮箱） |
+| POST | /api/toggle-passwordless | 开关无密码模式（开/关均需邮箱验证码；关闭需设置新密码） |
+| POST | /api/passkey/register/options | Passkey 注册挑战（需登录） |
+| POST | /api/passkey/register/verify | Passkey 注册验证并保存 |
+| POST | /api/passkey/login/options | Passkey 登录挑战（按用户名/邮箱） |
+| POST | /api/passkey/login/verify | Passkey 登录验证并签发 token |
+| POST | /api/passkey/delete | 删除 Passkey（需登录） |
 | POST | /api/logout | 登出 |
 | GET | /api/me | 当前用户信息 |
 | GET | /api/profile/:username | 用户资料（含分棋类积分） |

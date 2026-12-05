@@ -189,7 +189,10 @@ SMTP_HOST=
 SMTP_PORT=
 SMTP_USER=
 SMTP_PASS=
-SMTP_FROM=</pre>
+SMTP_FROM=
+<span class="cm"># Passkey/WebAuthn（选填）：RP 域名与允许的来源；不填则从 SITE_URL 自动推导，本地默认 localhost</span>
+WEBAUTHN_RP_ID=
+WEBAUTHN_ORIGINS=</pre>
   <div class="warn">⚠️ <b>别把 .env 提交进 git</b>：它已被 <code>.gitignore</code> 排除，保持这样即可，密钥泄露会导致他人冒用你的管理员账号。</div>
   <table>
     <tr><th>变量</th><th>必填</th><th>说明</th></tr>
@@ -208,6 +211,8 @@ SMTP_FROM=</pre>
     <tr><td><code>SMTP_USER</code></td><td>可选</td><td>SMTP 登录账号（通常是发信邮箱）</td></tr>
     <tr><td><code>SMTP_PASS</code></td><td>可选</td><td>SMTP 授权码（QQ/163 在邮箱设置里生成，不是登录密码）</td></tr>
     <tr><td><code>SMTP_FROM</code></td><td>可选</td><td>发件人显示名，留空用 <code>SMTP_USER</code></td></tr>
+    <tr><td><code>WEBAUTHN_RP_ID</code></td><td>可选</td><td>Passkey 依赖方域名（如 <code>qiyou.xin</code>，不含协议端口）；留空从 <code>SITE_URL</code> 推导，本地默认 <code>localhost</code></td></tr>
+    <tr><td><code>WEBAUTHN_ORIGINS</code></td><td>可选</td><td>Passkey 允许的来源，逗号分隔（如 <code>https://qiyou.xin</code>）；留空从 <code>SITE_URL</code> 推导（http/https 互备）</td></tr>
   </table>
   <div class="tip">💡 <b>最简配置</b>：本地跑通只需填 <code>MONGO_URI</code>、<code>ADMIN_USERNAME</code>、<code>ADMIN_PASSWORD</code>、<code>ADMIN_KEY</code> 四项，其余留默认/留空即可。</div>
 </section>

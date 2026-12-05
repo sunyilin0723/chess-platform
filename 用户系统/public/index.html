@@ -73,6 +73,7 @@
           <div id="login-turnstile" style="margin:10px 0"></div>
         </div>
         <button onclick="doLogin()">登录</button>
+        <button onclick="doPasskeyLogin()" style="width:100%;padding:10px;font-size:14px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-input);color:var(--text-primary);cursor:pointer;margin-top:8px;">🔑 Passkey 登录（指纹/面容/Windows Hello）</button>
         <div style="display:flex;justify-content:space-between;margin-top:10px;font-size:13px">
           <a href="javascript:void(0)" onclick="forgotPw()" style="color:var(--accent-blue);text-decoration:none">忘记密码</a>
           <a href="javascript:void(0)" onclick="toggleLoginCodeMode()" id="login-mode-link" style="color:var(--accent-blue);text-decoration:none">验证码登录</a>
@@ -383,8 +384,8 @@ if('serviceWorker' in navigator&&(location.protocol==='https:'||location.protoco
   window.addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js').catch(()=>{})});
 }
 </script>
-<script src="game.js?v=17"></script>
+<script src="game.js?v=18"></script>
 <script src="game2.js?v=17"></script>
-<script src="game3.js?v=17"></script>
+<script src="game3.js?v=19"></script>
 </body>
 </html>

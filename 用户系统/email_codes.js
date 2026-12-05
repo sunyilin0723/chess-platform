@@ -1,6 +1,6 @@
 // 邮箱验证码：存储（内存 Map，单进程）+ SMTP 发信
 // scene: register | bind | reset | login
-const nodemailer = require('nodemailer');
+// nodemailer 懒加载：服务器未安装该依赖时仍可正常启动，仅发码时提示
 
 const CODE_TTL = 5 * 60 * 1000;      // 验证码 5 分钟有效
 const COOLDOWN = 60 * 1000;           // 同邮箱同场景 60 秒冷却
@@ -29,6 +29,17 @@ function makeCode() {
 async function sendCode(email, scene) {
   email = normEmail(email);
   if (!isSmtpConfigured()) throw new Error('邮件服务未配置');
+  if (!transporter) {
+    let nm;
+    try { nm = require('nodemailer'); }
+    catch { throw new Error('邮件依赖未安装，请在服务端执行 npm install nodemailer'); }
+    transporter = nm.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT) || 465,
+      secure: (Number(process.env.SMTP_PORT) || 465) === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+    });
+  }
   const key = email + '|' + scene;
   const now = Date.now();
   const rec = codes.get(key);
@@ -48,14 +59,6 @@ async function sendCode(email, scene) {
   codes.set(key, { code, exp: now + CODE_TTL, lastSent: now, daily });
   sweepExpired();
 
-  if (!transporter) {
-    transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: Number(process.env.SMTP_PORT) || 465,
-      secure: (Number(process.env.SMTP_PORT) || 465) === 465,
-      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-    });
-  }
   const sceneNames = { register: '注册', bind: '绑定邮箱', reset: '找回密码', login: '无密码登录' };
   try {
     await transporter.sendMail({

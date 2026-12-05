@@ -217,6 +217,8 @@ async function sendCodeFlow(scene,email,btn,widgetName){
   try{
     const d=await apiFetch('/api/send-code',{method:'POST',body:JSON.stringify({email,scene,turnstileToken})});
     if(d.error){if(widgetName)resetTurnstile(widgetName);return {error:d.error};}
+    // token 已被服务端消费：立即重置，避免下次发送复用过期 token
+    if(widgetName)resetTurnstile(widgetName);
     let n=60;btn.disabled=true;btn.textContent='60秒';
     const timer=setInterval(()=>{
       if(--n<=0){clearInterval(timer);btn.disabled=false;btn.textContent='发送验证码';return;}
@@ -245,6 +247,54 @@ async function sendResetCode(){
   const el=document.getElementById('fp-error');
   if(d.error){el.textContent=d.error;el.style.color='var(--accent-red)';resetTurnstile('reset');}
   else{el.textContent='验证码已发送，请查收';el.style.color='#2ecc71';}
+}
+// ---- Passkey（WebAuthn）----
+function b64urlToBuf(s){
+  const b=String(s||'').replace(/-/g,'+').replace(/_/g,'/');
+  const pad=b.length%4?'='.repeat(4-(b.length%4)):'';
+  const bin=atob(b+pad);
+  const u8=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+  return u8.buffer;
+}
+function bufToB64url(v){
+  const u8=v instanceof Uint8Array?v:new Uint8Array(v);
+  let s='';for(let i=0;i<u8.length;i++)s+=String.fromCharCode(u8[i]);
+  return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function webauthnSupported(){
+  return !!(window.PublicKeyCredential&&navigator.credentials&&navigator.credentials.get);
+}
+async function doPasskeyLogin(){
+  const username=document.getElementById('login-user').value.trim();
+  if(!username)return authError('请输入用户名或邮箱');
+  if(!webauthnSupported())return authError('当前浏览器不支持 Passkey');
+  try{
+    const opts=await apiFetch('/api/passkey/login/options',{method:'POST',body:JSON.stringify({username})});
+    let publicKey;
+    if(PublicKeyCredential.parseRequestOptionsFromJSON){
+      publicKey=PublicKeyCredential.parseRequestOptionsFromJSON(opts);
+    }else{
+      publicKey={...opts,challenge:b64urlToBuf(opts.challenge),
+        allowCredentials:(opts.allowCredentials||[]).map(c=>({...c,id:b64urlToBuf(c.id)}))};
+    }
+    const cred=await navigator.credentials.get({publicKey});
+    if(!cred)return;
+    const response={
+      id:cred.id,rawId:bufToB64url(cred.rawId),type:cred.type,
+      clientExtensionResults:cred.getClientExtensionResults(),
+      response:{
+        clientDataJSON:bufToB64url(cred.response.clientDataJSON),
+        authenticatorData:bufToB64url(cred.response.authenticatorData),
+        signature:bufToB64url(cred.response.signature),
+        userHandle:cred.response.userHandle?bufToB64url(cred.response.userHandle):undefined,
+      },
+    };
+    const d=await apiFetch('/api/passkey/login/verify',{method:'POST',body:JSON.stringify({username,response})});
+    token=d.token;currentUser=d.username;localStorage.setItem('gomoku_token',token);localStorage.setItem('gomoku_user',currentUser);
+    sessionStorage.removeItem('guest_session');guestMode=false;setGuestUI(false);
+    document.getElementById('lobby-greeting').textContent='欢迎，'+currentUser;loadNotifs();showView('lobby');
+  }catch(e){authError((e&&e.name==='NotAllowedError')?'Passkey 验证已取消或超时':(e.message||'Passkey 登录失败'))}
 }
 async function doForgotPw(){
   const email=document.getElementById('fp-email').value.trim();

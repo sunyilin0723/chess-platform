@@ -463,7 +463,7 @@ function loadProfile(username){
   // 本人额外拉 /api/me 取绑定邮箱与无密码状态（profile 公开接口不返回 email）
   Promise.all([
     apiFetch('/api/profile/'+encodeURIComponent(username)),
-    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false})):Promise.resolve(null)
+    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false,passkeys:[]})):Promise.resolve(null)
   ]).then(([u,me])=>{
     el.innerHTML=`<div class="profile-header"><div class="avatar">${escapeHtml(u.username[0].toUpperCase())}</div><div><div class="profile-name">${escapeHtml(u.username)}</div><div class="profile-date">注册于 ${new Date(u.createdAt).toLocaleDateString('zh-CN')}</div></div></div>
     <div class="stat-grid"><div class="stat-box stat-wins"><div class="stat-val">${u.wins}</div><div class="stat-label">胜</div></div><div class="stat-box stat-losses"><div class="stat-val">${u.losses}</div><div class="stat-label">负</div></div><div class="stat-box"><div class="stat-val">${u.games}</div><div class="stat-label">总场</div></div><div class="stat-box stat-rate"><div class="stat-val">${u.winRate}%</div><div class="stat-label">胜率</div></div></div>
@@ -481,35 +481,59 @@ function loadProfile(username){
         <span id="security-arrow" style="color:var(--text-muted);transition:transform 0.3s;">▶</span>
       </div>
       <div id="security-section" class="collapsible-section" style="overflow:hidden;max-height:0;opacity:0;transition:max-height 0.4s cubic-bezier(0.4,0,0.2,1),opacity 0.3s ease,padding 0.3s;padding:0 16px;background:var(--bg-input);border-radius:10px;border:1px solid var(--border-color);">
-        <div style="margin-bottom:14px;">
-          <label class="profile-label">修改用户名</label>
-          <input type="text" id="new-username" placeholder="新用户名" maxlength="10" class="profile-input">
-          <input type="password" id="username-pw" placeholder="输入密码确认" class="profile-input">
-          <button onclick="changeUsername()" class="profile-btn-primary">修改用户名</button>
-        </div>
-        <div style="margin-bottom:14px;">
-          <label class="profile-label">修改密码</label>
-          <input type="password" id="old-pw" placeholder="原密码" class="profile-input">
-          <input type="password" id="new-pw" placeholder="新密码" class="profile-input">
-          <input type="password" id="new-pw2" placeholder="确认新密码" class="profile-input">
-          <button onclick="changePassword()" class="profile-btn-primary">修改密码</button>
-        </div>
-        <div style="margin-bottom:14px;">
-          <label class="profile-label">绑定邮箱${me&&me.email?`（已绑定：${escapeHtml(me.email)}）`:'（未绑定）'}</label>
-          <input type="text" id="bind-email" placeholder="邮箱地址" maxlength="64" class="profile-input">
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="bind-code" placeholder="验证码" maxlength="6" class="profile-input" style="flex:1;min-width:0;margin-bottom:0;">
-            <button id="bind-send-btn" onclick="sendBindCode()" class="profile-btn-primary" style="width:auto;padding:0 12px;white-space:nowrap;margin-bottom:0;">发送验证码</button>
+        <div>
+          <div class="sec-item" data-tab="user" onclick="toggleSecurityTab('user')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>👤 修改用户名</span><span style="color:var(--text-muted);font-size:12px;">▸</span></div>
+          <div id="stab-user" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <input type="text" id="new-username" placeholder="新用户名" maxlength="10" class="profile-input">
+            <input type="password" id="username-pw" placeholder="输入密码确认" class="profile-input">
+            <button onclick="changeUsername()" class="profile-btn-primary">修改用户名</button>
           </div>
-          <button onclick="bindEmail()" class="profile-btn-primary" style="margin-top:8px;">${me&&me.email?'换绑邮箱':'绑定邮箱'}</button>
+          <div class="sec-item" data-tab="pw" onclick="toggleSecurityTab('pw')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>🔑 修改密码</span><span style="color:var(--text-muted);font-size:12px;">▸</span></div>
+          <div id="stab-pw" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <input type="password" id="old-pw" placeholder="原密码" class="profile-input">
+            <input type="password" id="new-pw" placeholder="新密码" class="profile-input">
+            <input type="password" id="new-pw2" placeholder="确认新密码" class="profile-input">
+            <button onclick="changePassword()" class="profile-btn-primary">修改密码</button>
+          </div>
+          <div class="sec-item" data-tab="email" onclick="toggleSecurityTab('email')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>📧 邮箱</span><span style="color:var(--text-muted);font-size:12px;">${me&&me.email?'已绑定':'未绑定'} ▸</span></div>
+          <div id="stab-email" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <label class="profile-label">绑定邮箱${me&&me.email?`（${escapeHtml(me.email)}）`:''}</label>
+            <input type="text" id="bind-email" placeholder="邮箱地址" maxlength="64" class="profile-input">
+            <div style="display:flex;gap:8px;">
+              <input type="text" id="bind-code" placeholder="验证码" maxlength="6" class="profile-input" style="flex:1;min-width:0;margin-bottom:0;">
+              <button id="bind-send-btn" onclick="sendBindCode()" class="profile-btn-primary" style="width:auto;padding:0 12px;white-space:nowrap;margin-bottom:0;">发送验证码</button>
+            </div>
+            <div id="bind-turnstile" style="margin:8px 0"></div>
+            <button onclick="bindEmail()" class="profile-btn-primary" style="margin-top:8px;">${me&&me.email?'换绑邮箱':'绑定邮箱'}</button>
+          </div>
+          <div class="sec-item" data-tab="pl" onclick="toggleSecurityTab('pl')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>🚫 无密码模式</span><span style="color:var(--text-muted);font-size:12px;">${me&&me.passwordless?'已开启':'已关闭'} ▸</span></div>
+          <div id="stab-pl" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">${me&&me.passwordless?'已禁用密码登录，仅可用邮箱+验证码登录':'绑定邮箱后即可用验证码登录；开启后将禁用密码登录'}</p>
+            <input type="text" id="pl-code" placeholder="邮箱验证码（发送至绑定邮箱）" maxlength="6" class="profile-input">
+            <div style="display:flex;gap:8px;">
+              <button id="pl-send-btn" onclick="sendPasswordlessCode()" class="profile-btn-primary" style="flex:1;margin-bottom:0;">发送验证码</button>
+            </div>
+            <div id="pl-turnstile" style="margin:8px 0"></div>
+            ${me&&me.passwordless?`<input type="password" id="pl-new-pw" placeholder="设置新密码（至少4位）" class="profile-input">`:''}
+            <button onclick="togglePasswordless()" class="profile-btn-primary">${me&&me.passwordless?'关闭并设置新密码':'开启无密码模式'}</button>
+          </div>
+          <div class="sec-item" data-tab="pk" onclick="toggleSecurityTab('pk')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>🔑 Passkey</span><span style="color:var(--text-muted);font-size:12px;">${(me&&me.passkeys&&me.passkeys.length)||0} 个 ▸</span></div>
+          <div id="stab-pk" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">用指纹/面容/Windows Hello 登录，无需密码</p>
+            ${(me&&me.passkeys||[]).map(p=>`
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-top:1px solid var(--border-color);font-size:13px;">
+              <span>${escapeHtml(p.label||'Passkey')}<span style="color:var(--text-muted);font-size:11px;"> · ${p.createdAt?new Date(p.createdAt).toLocaleDateString('zh-CN'):''}</span></span>
+              <button onclick="deletePasskey('${escapeHtml(p.credentialId)}')" style="background:none;border:none;color:var(--accent-red);cursor:pointer;font-size:12px;">删除</button>
+            </div>`).join('')}
+            <button onclick="addPasskey()" class="profile-btn-primary" style="margin-top:8px;">＋ 添加 Passkey</button>
+          </div>
+          <div class="sec-item" data-tab="del" onclick="toggleSecurityTab('del')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;font-size:14px;color:var(--accent-red);"><span>🗑 注销账号</span><span style="font-size:12px;">▸</span></div>
+          <div id="stab-del" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">注销为软删除，之后凭正确密码重新登录可恢复账号。</p>
+            <button onclick="deleteAccount()" class="profile-btn-danger">注销账号</button>
+          </div>
         </div>
-        <div style="margin-bottom:14px;">
-          <label class="profile-label">无密码登录（当前：${me&&me.passwordless?'已开启':'已关闭'}）</label>
-          <p style="font-size:12px;color:var(--text-muted);margin:4px 0 8px;">开启后可用「邮箱+验证码」登录，无需密码；需先绑定邮箱</p>
-          <button onclick="togglePasswordless()" class="profile-btn-primary">${me&&me.passwordless?'关闭无密码登录':'开启无密码登录'}</button>
-        </div>
-        <div id="settings-msg" style="text-align:center;font-size:13px;min-height:18px;margin-bottom:8px;"></div>
-        <button onclick="deleteAccount()" class="profile-btn-danger">注销账号</button>
+        <div id="settings-msg" style="text-align:center;font-size:13px;min-height:18px;margin-top:8px;"></div>
       </div>
 
       <div onclick="toggleProfileSection('games')" style="display:flex;justify-content:space-between;align-items:center;padding:14px 16px;background:var(--bg-input);border-radius:10px;cursor:pointer;border:1px solid var(--border-color);">
@@ -521,6 +545,8 @@ function loadProfile(username){
       </div>
     </div>
     `:''}`;
+    // innerHTML 重建后旧 Turnstile widget 已失效，清掉让下次展开时重新渲染
+    if(isMe&&typeof _turnstileWidgets!=='undefined'){delete _turnstileWidgets['bind'];delete _turnstileWidgets['pl'];}
   }).catch(()=>{el.innerHTML='<p style="text-align:center;color:var(--text-muted)">加载失败</p>'});
 }
 function toggleProfileSection(name){
@@ -533,11 +559,37 @@ function toggleProfileSection(name){
     section.style.padding='16px';
     arrow.style.transform='rotate(90deg)';
     if(name==='games')loadMyGames();
+    // 动画结束后放开为 none：内部二级面板/Turnstile/列表变化时自由增高，不再裁切
+    clearTimeout(section._fitTimer);
+    section._fitTimer=setTimeout(()=>{
+      if(section.style.maxHeight&&section.style.maxHeight!=='0px')section.style.maxHeight='none';
+    },450);
   }else{
-    section.style.maxHeight='0';
+    // 从 none 收起：先取实际高度，再动画到 0
+    if(section.style.maxHeight==='none')section.style.maxHeight=section.scrollHeight+'px';
     section.style.opacity='0';
     section.style.padding='0 16px';
     arrow.style.transform='rotate(0deg)';
+    requestAnimationFrame(()=>{section.style.maxHeight='0';});
+  }
+}
+// 账户安全二级菜单：手风琴式，一次只开一个子面板
+function toggleSecurityTab(name){
+  const section=document.getElementById('security-section');
+  if(!section)return;
+  const panel=document.getElementById('stab-'+name);
+  const willOpen=panel.style.display!=='block';
+  section.querySelectorAll('.sec-panel').forEach(p=>p.style.display='none');
+  section.querySelectorAll('.sec-item').forEach(it=>{const s=it.lastElementChild;if(s)s.textContent='▸';});
+  if(willOpen){
+    panel.style.display='block';
+    const item=section.querySelector('.sec-item[data-tab="'+name+'"]');
+    if(item&&item.lastElementChild)item.lastElementChild.textContent='▾';
+    // 外层若仍是动画中的固定高度，立即放开，避免子面板被裁切
+    if(section.style.maxHeight&&section.style.maxHeight!=='0px'&&section.style.maxHeight!=='none')section.style.maxHeight='none';
+    // 面板可见后再渲染人机验证（容器必须可见；已有 widget 则保留已验证 token）
+    if(name==='email'&&typeof _turnstileWidgets!=='undefined'&&_turnstileWidgets['bind']===undefined)ensureTurnstile('bind','bind-turnstile');
+    if(name==='pl'&&typeof _turnstileWidgets!=='undefined'&&_turnstileWidgets['pl']===undefined)ensureTurnstile('pl','pl-turnstile');
   }
 }
 // 加载我的对局记录
@@ -767,10 +819,10 @@ async function changePassword(){
   document.getElementById('old-pw').value='';document.getElementById('new-pw').value='';document.getElementById('new-pw2').value='';
   }catch(e){settingsMsg(e.message,false)}
 }
-// ---- 绑定 / 换绑邮箱（bind 场景已登录，不走 Turnstile） ----
+// ---- 绑定 / 换绑邮箱（bind 场景同样走 Turnstile） ----
 async function sendBindCode(){
   const email=document.getElementById('bind-email').value.trim();
-  const d=await sendCodeFlow('bind',email,document.getElementById('bind-send-btn'));
+  const d=await sendCodeFlow('bind',email,document.getElementById('bind-send-btn'),'bind');
   settingsMsg(d.error||'验证码已发送，请查收',!d.error);
 }
 async function bindEmail(){
@@ -782,15 +834,72 @@ async function bindEmail(){
   if(!r.error){document.getElementById('bind-email').value='';document.getElementById('bind-code').value='';loadProfile(currentUser);}
   }catch(e){settingsMsg(e.message,false)}
 }
-// ---- 无密码模式开关 ----
+// ---- 无密码模式：开/关均需邮箱验证码，关闭时必须重设密码 ----
+async function sendPasswordlessCode(){
+  try{
+    const me=await apiFetch('/api/me');
+    if(!me||!me.email)return settingsMsg('请先绑定邮箱',false);
+    const d=await sendCodeFlow('passwordless',me.email,document.getElementById('pl-send-btn'),'pl');
+    settingsMsg(d.error||'验证码已发送，请查收',!d.error);
+  }catch(e){settingsMsg(e.message,false)}
+}
 async function togglePasswordless(){
   try{
     const me=await apiFetch('/api/me');
-    if(!me.email)return settingsMsg('请先绑定邮箱',false);
+    if(!me||!me.email)return settingsMsg('请先绑定邮箱',false);
     const enable=!me.passwordless;
-    if(enable&&!confirm('开启无密码登录？之后可用「邮箱+验证码」登录、无需密码。建议仅在个人设备开启。'))return;
-    const r=await apiFetch('/api/toggle-passwordless',{method:'POST',body:JSON.stringify({enable})});
-    settingsMsg(r.error||(enable?'无密码登录已开启':'无密码登录已关闭'),!r.error);
+    const code=(document.getElementById('pl-code').value||'').trim();
+    if(!code)return settingsMsg('请输入邮箱验证码',false);
+    const body={enable,code};
+    if(enable){
+      if(!confirm('开启无密码模式？开启后将禁用密码登录，仅可用邮箱+验证码登录。'))return;
+    }else{
+      const np=(document.getElementById('pl-new-pw')||{}).value||'';
+      if(!np||np.length<4)return settingsMsg('关闭时需设置新密码（至少4位）',false);
+      if(!confirm('关闭无密码模式？将改用刚设置的新密码登录。'))return;
+      body.newPassword=np;
+    }
+    const r=await apiFetch('/api/toggle-passwordless',{method:'POST',body:JSON.stringify(body)});
+    settingsMsg(r.error||(enable?'无密码模式已开启，密码登录已禁用':'无密码模式已关闭，新密码已生效'),!r.error);
+    if(!r.error)loadProfile(currentUser);
+  }catch(e){settingsMsg(e.message,false)}
+}
+// ---- Passkey（WebAuthn）管理 ----
+async function addPasskey(){
+  if(!(window.PublicKeyCredential&&navigator.credentials&&navigator.credentials.create))return settingsMsg('当前浏览器不支持 Passkey',false);
+  const label=prompt('给这个 Passkey 起个名字（如：我的手机）');
+  if(label===null)return;
+  try{
+    const opts=await apiFetch('/api/passkey/register/options',{method:'POST',body:'{}'});
+    let publicKey;
+    if(PublicKeyCredential.parseCreationOptionsFromJSON){
+      publicKey=PublicKeyCredential.parseCreationOptionsFromJSON(opts);
+    }else{
+      publicKey={...opts,challenge:b64urlToBuf(opts.challenge),
+        user:{...opts.user,id:b64urlToBuf(opts.user.id)},
+        excludeCredentials:(opts.excludeCredentials||[]).map(c=>({...c,id:b64urlToBuf(c.id)}))};
+    }
+    const cred=await navigator.credentials.create({publicKey});
+    if(!cred)return settingsMsg('未创建 Passkey',false);
+    const response={
+      id:cred.id,rawId:bufToB64url(cred.rawId),type:cred.type,
+      clientExtensionResults:cred.getClientExtensionResults(),
+      response:{
+        clientDataJSON:bufToB64url(cred.response.clientDataJSON),
+        attestationObject:bufToB64url(cred.response.attestationObject),
+        transports:cred.response.getTransports?cred.response.getTransports():undefined,
+      },
+    };
+    const r=await apiFetch('/api/passkey/register/verify',{method:'POST',body:JSON.stringify({response,label:label||'Passkey'})});
+    settingsMsg(r.error||'Passkey 添加成功',!r.error);
+    if(!r.error)loadProfile(currentUser);
+  }catch(e){settingsMsg((e&&e.name==='NotAllowedError')?'已取消或超时':(e.message||'添加失败'),false)}
+}
+async function deletePasskey(credentialId){
+  if(!confirm('删除这个 Passkey？'))return;
+  try{
+    const r=await apiFetch('/api/passkey/delete',{method:'POST',body:JSON.stringify({credentialId})});
+    settingsMsg(r.error||'已删除',!r.error);
     if(!r.error)loadProfile(currentUser);
   }catch(e){settingsMsg(e.message,false)}
 }

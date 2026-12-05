@@ -67,6 +67,7 @@ const { createGoBoard, getGoLiberties, goRemoveCaptures, goCountTerritory, getAI
 const { createChessBoard, getChessMoves, chessFindKing, chessIsAttacked, chessInCheck, chessHasLegalMove, getAIMove: chessAI } = require('./game/chess');
 const { createIntlChessBoard, intlPieceColor, getIntlChessLegalMoves, intlHasLegalMoves, makeIntlMove, intlCheck, intlCheckmate, intlStalemate, intlPositionKey, intlUpdateDrawState, intlGetAIMove } = require('./game/intl_chess');
 const { sendCode, verifyCode, normEmail } = require('./email_codes');
+const { rpConfig, loadSWA, saveChallenge, takeChallenge } = require('./passkey');
 
 // 中间件
 app.use((req, res, next) => {
@@ -459,21 +460,28 @@ app.post('/api/send-code', async (req, res) => {
     const { email, scene, turnstileToken } = req.body || {};
     const em = normEmail(email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
-    if (!['register', 'bind', 'reset', 'login'].includes(scene)) return res.json({ error: '无效场景' });
-    if (scene === 'bind') {
-      // 绑定场景需登录态（内联校验，其余场景走 Turnstile）
+    if (!['register', 'bind', 'reset', 'login', 'passwordless'].includes(scene)) return res.json({ error: '无效场景' });
+    // 所有发码场景统一人机验证（未配置 secret 时自动通过）
+    if (!(await verifyTurnstile(turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
+    if (scene === 'bind' || scene === 'passwordless') {
+      // 绑定/开关无密码模式：要求登录态，验证码只发给本人绑定的邮箱
       const t = await Token.findOne({ token: (req.headers.authorization || '').replace('Bearer ', '') });
       if (!t) return res.status(401).json({ error: '未登录' });
       const me = await User.findOne({ username: t.username });
-      if (me && me.email === em) return res.json({ error: '该邮箱已绑定' });
+      if (scene === 'bind') {
+        if (me && me.email === em) return res.json({ error: '该邮箱已绑定' });
+      } else {
+        if (!me || !me.email) return res.json({ error: '请先绑定邮箱' });
+        if (me.email !== em) return res.json({ error: '请使用本人绑定的邮箱' });
+      }
     } else {
-      if (!(await verifyTurnstile(turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
       if (scene === 'register') {
         const exists = await User.findOne({ email: em });
         if (exists) return res.json({ error: '该邮箱已注册' });
       } else if (scene === 'login') {
+        // 绑定了邮箱即可收登录验证码（是否开启无密码模式不影响收码）
         const u = await User.findOne({ email: em });
-        if (!u || !u.passwordless) return res.json({ error: '该邮箱未开启无密码登录' });
+        if (!u) return res.json({ error: '该邮箱未注册' });
       } else if (scene === 'reset') {
         // 防枚举：邮箱不存在也返回成功（静默不发信）
         const u = await User.findOne({ email: em });
@@ -537,11 +545,14 @@ app.post('/api/login', async (req, res) => {
     let user = await User.findOne({ username: id });
     if (!user && id.includes('@')) user = await User.findOne({ email: normEmail(id) });
     if (!user) return res.json({ error: '用户不存在' });
-    // 无密码模式：已开启且带验证码 → 验证码替代密码
-    const useCode = user.passwordless && code != null && code !== '';
+    // 验证码登录：绑定了邮箱即可用（不看无密码模式开关）
+    const useCode = code != null && code !== '';
     if (useCode) {
-      if (!user.email || !verifyCode(user.email, 'login', code)) return res.json({ error: '验证码错误或已过期' });
+      if (!user.email) return res.json({ error: '该账号未绑定邮箱，无法验证码登录' });
+      if (!verifyCode(user.email, 'login', code)) return res.json({ error: '验证码错误或已过期' });
     } else {
+      // 无密码模式开启后禁用密码登录
+      if (user.passwordless) return res.json({ error: '已开启无密码模式，请使用验证码登录' });
       const ok = await verifyPw(user.password, password);
       if (!ok) return res.json({ error: '密码错误' });
     }
@@ -567,7 +578,10 @@ app.get('/api/me', async (req, res) => {
   if (!t) return res.status(401).json({ error: '未登录' });
   const user = await User.findOne({ username: t.username });
   if (!user || user.deletedAt) return res.status(401).json({ error: '用户不存在' });
-  res.json({ username: t.username, email: user.email || '', passwordless: !!user.passwordless });
+  res.json({
+    username: t.username, email: user.email || '', passwordless: !!user.passwordless,
+    passkeys: (user.passkeys || []).map(p => ({ credentialId: p.credentialId, label: p.label, createdAt: p.createdAt })),
+  });
 });
 
 // ==================== 用户认证中间件 ====================
@@ -720,15 +734,134 @@ app.post('/api/forgot-password', async (req, res) => {
   } catch (e) { res.json({ error: e.message }); }
 });
 
-// ==================== 无密码模式开关 ====================
+// ==================== 无密码模式开关（开/关均需邮箱验证码，关闭需重设密码） ====================
 app.post('/api/toggle-passwordless', authMiddleware, async (req, res) => {
   try {
-    const { enable } = req.body || {};
+    const { enable, code, newPassword } = req.body || {};
     const user = await User.findOne({ username: req.username });
     if (!user) return res.json({ error: '用户不存在' });
-    if (enable && !user.email) return res.json({ error: '请先绑定邮箱' });
-    await User.updateOne({ username: req.username }, { passwordless: !!enable });
-    res.json({ ok: true, passwordless: !!enable });
+    if (!user.email) return res.json({ error: '请先绑定邮箱' });
+    if (!verifyCode(user.email, 'passwordless', code)) return res.json({ error: '验证码错误或已过期' });
+    if (enable) {
+      await User.updateOne({ username: req.username }, { passwordless: true });
+      res.json({ ok: true, passwordless: true });
+    } else {
+      if (!newPassword || newPassword.length < 4) return res.json({ error: '关闭时需设置新密码（至少4位）' });
+      await User.updateOne({ username: req.username }, { passwordless: false, password: await hashPw(newPassword) });
+      res.json({ ok: true, passwordless: false });
+    }
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ==================== Passkey（WebAuthn）====================
+// 注册：需登录态；挑战按用户名存内存（5分钟一次性）
+app.post('/api/passkey/register/options', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    const { rpName, rpID } = rpConfig();
+    const options = await loadSWA().generateRegistrationOptions({
+      rpName, rpID,
+      userName: user.username,
+      userID: new TextEncoder().encode(user._id.toString()),
+      userDisplayName: user.username,
+      attestationType: 'none',
+      excludeCredentials: (user.passkeys || []).map(p => ({ id: p.credentialId, transports: p.transports })),
+      authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
+      timeout: 60000,
+    });
+    saveChallenge(req.username, options.challenge, 'reg');
+    res.json(options);
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+app.post('/api/passkey/register/verify', authMiddleware, async (req, res) => {
+  try {
+    const { response, label } = req.body || {};
+    const challenge = takeChallenge(req.username, 'reg');
+    if (!challenge) return res.json({ error: '验证已过期，请重试' });
+    const { rpID, origins } = rpConfig();
+    const result = await loadSWA().verifyRegistrationResponse({
+      response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpID,
+      requireUserVerification: false,
+    });
+    if (!result.verified) return res.json({ error: 'Passkey 注册验证失败' });
+    const cred = result.registrationInfo.credential;
+    const dup = await User.findOne({ 'passkeys.credentialId': cred.id });
+    if (dup && dup.username !== req.username) return res.json({ error: '该 Passkey 已绑定其他账号' });
+    const user = await User.findOne({ username: req.username });
+    if ((user.passkeys || []).some(p => p.credentialId === cred.id)) return res.json({ error: '该 Passkey 已添加' });
+    if ((user.passkeys || []).length >= 10) return res.json({ error: '最多添加 10 个 Passkey' });
+    await User.updateOne({ username: req.username }, {
+      $push: { passkeys: {
+        credentialId: cred.id,
+        publicKey: Buffer.from(cred.publicKey),
+        counter: cred.counter || 0,
+        transports: cred.transports || [],
+        label: String(label || 'Passkey').slice(0, 32),
+        createdAt: new Date().toISOString(),
+      } },
+    });
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// 登录：按用户名/邮箱取其 Passkey 列表发起断言
+app.post('/api/passkey/login/options', async (req, res) => {
+  try {
+    const id = String((req.body || {}).username || '').trim();
+    let user = await User.findOne({ username: id });
+    if (!user && id.includes('@')) user = await User.findOne({ email: normEmail(id) });
+    if (!user || !user.passkeys || !user.passkeys.length) return res.json({ error: '该账号未注册 Passkey' });
+    const { rpID } = rpConfig();
+    const options = await loadSWA().generateAuthenticationOptions({
+      rpID,
+      allowCredentials: user.passkeys.map(p => ({ id: p.credentialId, transports: p.transports })),
+      userVerification: 'preferred',
+      timeout: 60000,
+    });
+    saveChallenge(user.username, options.challenge, 'auth');
+    res.json(options);
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+app.post('/api/passkey/login/verify', async (req, res) => {
+  try {
+    const { username, response } = req.body || {};
+    const id = String(username || '').trim();
+    let user = await User.findOne({ username: id });
+    if (!user && id.includes('@')) user = await User.findOne({ email: normEmail(id) });
+    if (!user) return res.json({ error: '用户不存在' });
+    const challenge = takeChallenge(user.username, 'auth');
+    if (!challenge) return res.json({ error: '验证已过期，请重试' });
+    const cred = (user.passkeys || []).find(p => p.credentialId === response.id);
+    if (!cred) return res.json({ error: 'Passkey 不存在' });
+    const { rpID, origins } = rpConfig();
+    const result = await loadSWA().verifyAuthenticationResponse({
+      response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpID,
+      credential: { id: cred.credentialId, publicKey: new Uint8Array(cred.publicKey), counter: cred.counter || 0, transports: cred.transports },
+      requireUserVerification: false,
+    });
+    if (!result.verified) return res.json({ error: 'Passkey 验证失败' });
+    // 更新签名计数器（防克隆）
+    await User.updateOne(
+      { username: user.username, 'passkeys.credentialId': cred.credentialId },
+      { $set: { 'passkeys.$.counter': result.authenticationInfo.newCounter } },
+    );
+    // 与密码/验证码登录一致：软删账号凭验证通过自动恢复
+    if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
+    const token = genToken();
+    await Token.create({ token, username: user.username });
+    res.json({ token, username: user.username, passwordless: !!user.passwordless });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+app.post('/api/passkey/delete', authMiddleware, async (req, res) => {
+  try {
+    const { credentialId } = req.body || {};
+    if (!credentialId) return res.json({ error: '缺少 credentialId' });
+    await User.updateOne({ username: req.username }, { $pull: { passkeys: { credentialId } } });
+    res.json({ ok: true });
   } catch (e) { res.json({ error: e.message }); }
 });
 

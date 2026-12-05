@@ -8,6 +8,15 @@ const userSchema = new mongoose.Schema({
   email: { type: String, unique: true, sparse: true },
   // 无密码模式：开启后可用「邮箱+验证码」登录
   passwordless: { type: Boolean, default: false },
+  // Passkey（WebAuthn）凭据列表
+  passkeys: [{
+    credentialId: { type: String, required: true },
+    publicKey: { type: Buffer, required: true },
+    counter: { type: Number, default: 0 },
+    transports: [String],
+    label: { type: String, default: 'Passkey' },
+    createdAt: { type: String, default: () => new Date().toISOString() },
+  }],
   wins: { type: Number, default: 0 },
   losses: { type: Number, default: 0 },
   games: { type: Number, default: 0 },
