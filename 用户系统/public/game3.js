@@ -463,7 +463,7 @@ function loadProfile(username){
   // 本人额外拉 /api/me 取绑定邮箱与无密码状态（profile 公开接口不返回 email）
   Promise.all([
     apiFetch('/api/profile/'+encodeURIComponent(username)),
-    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false,passkeys:[]})):Promise.resolve(null)
+    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false,passkeys:[],twoFA:{totp:false,email:false,passkey:false}})):Promise.resolve(null)
   ]).then(([u,me])=>{
     el.innerHTML=`<div class="profile-header"><div class="avatar">${escapeHtml(u.username[0].toUpperCase())}</div><div><div class="profile-name">${escapeHtml(u.username)}</div><div class="profile-date">注册于 ${new Date(u.createdAt).toLocaleDateString('zh-CN')}</div></div></div>
     <div class="stat-grid"><div class="stat-box stat-wins"><div class="stat-val">${u.wins}</div><div class="stat-label">胜</div></div><div class="stat-box stat-losses"><div class="stat-val">${u.losses}</div><div class="stat-label">负</div></div><div class="stat-box"><div class="stat-val">${u.games}</div><div class="stat-label">总场</div></div><div class="stat-box stat-rate"><div class="stat-val">${u.winRate}%</div><div class="stat-label">胜率</div></div></div>
@@ -526,6 +526,33 @@ function loadProfile(username){
               <button onclick="deletePasskey('${escapeHtml(p.credentialId)}')" style="background:none;border:none;color:var(--accent-red);cursor:pointer;font-size:12px;">删除</button>
             </div>`).join('')}
             <button onclick="addPasskey()" class="profile-btn-primary" style="margin-top:8px;">＋ 添加 Passkey</button>
+          </div>
+          <div class="sec-item" data-tab="2fa" onclick="toggleSecurityTab('2fa')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>🛡 两步验证</span><span style="color:var(--text-muted);font-size:12px;">${(me&&me.twoFA?((me.twoFA.totp?1:0)+(me.twoFA.email?1:0)+(me.twoFA.passkey?1:0)):0)?((me.twoFA.totp?1:0)+(me.twoFA.email?1:0)+(me.twoFA.passkey?1:0))+' 种已开启':'未开启'} ▸</span></div>
+          <div id="stab-2fa" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">密码登录后需再验证一步；可同时开启多种方式。操作需输入当前密码。</p>
+            <input type="password" id="tfa-pw" placeholder="当前密码（操作确认）" class="profile-input">
+            <div style="border-top:1px solid var(--border-color);padding-top:10px;margin-top:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;">
+                <span>验证器 App（Google Authenticator 等）<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.twoFA&&me.twoFA.totp?'已开启':'未开启'}</span></span>
+                ${me&&me.twoFA&&me.twoFA.totp
+                  ? `<button onclick="tfaToggle('totp',false)" class="profile-btn-danger" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">关闭</button>`
+                  : `<button onclick="tfaSetup()" class="profile-btn-primary" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">设置</button>`}
+              </div>
+              <div id="tfa-totp-setup" style="display:none;margin-top:10px;">
+                <img id="tfa-qr" alt="" style="width:150px;height:150px;display:none;border-radius:8px;background:#fff;padding:6px;">
+                <p style="font-size:12px;margin:8px 0 4px;">或手动输入密钥：<code id="tfa-secret" style="word-break:break-all;font-size:11px;"></code></p>
+                <input type="text" id="tfa-setup-code" placeholder="输入 App 显示的6位数字" maxlength="6" class="profile-input">
+                <button onclick="tfaVerifyTotp()" class="profile-btn-primary">确认开启</button>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--border-color);padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;">
+              <span>邮箱验证码<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.twoFA&&me.twoFA.email?'已开启':'未开启'}${me&&me.email?'':'（需先绑定邮箱）'}</span></span>
+              <button onclick="tfaToggle('email',${!(me&&me.twoFA&&me.twoFA.email)})" class="${me&&me.twoFA&&me.twoFA.email?'profile-btn-danger':'profile-btn-primary'}" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">${me&&me.twoFA&&me.twoFA.email?'关闭':'开启'}</button>
+            </div>
+            <div style="border-top:1px solid var(--border-color);padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;">
+              <span>Passkey<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.twoFA&&me.twoFA.passkey?'已开启':'未开启'}${me&&me.passkeys&&me.passkeys.length?'':'（需先添加 Passkey）'}</span></span>
+              <button onclick="tfaToggle('passkey',${!(me&&me.twoFA&&me.twoFA.passkey)})" class="${me&&me.twoFA&&me.twoFA.passkey?'profile-btn-danger':'profile-btn-primary'}" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">${me&&me.twoFA&&me.twoFA.passkey?'关闭':'开启'}</button>
+            </div>
           </div>
           <div class="sec-item" data-tab="del" onclick="toggleSecurityTab('del')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;font-size:14px;color:var(--accent-red);"><span>🗑 注销账号</span><span style="font-size:12px;">▸</span></div>
           <div id="stab-del" class="sec-panel" style="display:none;padding:12px 0 6px;">
@@ -900,6 +927,42 @@ async function deletePasskey(credentialId){
   try{
     const r=await apiFetch('/api/passkey/delete',{method:'POST',body:JSON.stringify({credentialId})});
     settingsMsg(r.error||'已删除',!r.error);
+    if(!r.error)loadProfile(currentUser);
+  }catch(e){settingsMsg(e.message,false)}
+}
+// ---- 两步验证设置（验证器 App / 邮箱 / Passkey，可多选） ----
+async function tfaSetup(){
+  try{
+    const r=await apiFetch('/api/2fa/totp/setup',{method:'POST',body:'{}'});
+    if(r.error)return settingsMsg(r.error,false);
+    const box=document.getElementById('tfa-totp-setup');
+    box.style.display='block';
+    const img=document.getElementById('tfa-qr');
+    if(r.qr){img.src=r.qr;img.style.display='inline-block';}else{img.style.display='none';}
+    document.getElementById('tfa-secret').textContent=r.secret;
+    document.getElementById('tfa-setup-code').value='';
+    settingsMsg('用验证器 App 扫码或手动输密钥，再输入6位码确认',true);
+  }catch(e){settingsMsg(e.message,false)}
+}
+async function tfaVerifyTotp(){
+  const pw=(document.getElementById('tfa-pw')||{}).value||'';
+  const code=(document.getElementById('tfa-setup-code')||{}).value||'';
+  if(!pw)return settingsMsg('请输入当前密码',false);
+  if(!code)return settingsMsg('请输入 App 显示的6位数字',false);
+  try{
+    const r=await apiFetch('/api/2fa/totp/verify',{method:'POST',body:JSON.stringify({code,password:pw})});
+    settingsMsg(r.error||'验证器 App 已开启',!r.error);
+    if(!r.error)loadProfile(currentUser);
+  }catch(e){settingsMsg(e.message,false)}
+}
+async function tfaToggle(method,enable){
+  const pw=(document.getElementById('tfa-pw')||{}).value||'';
+  if(!pw)return settingsMsg('请输入当前密码',false);
+  const names={totp:'验证器 App',email:'邮箱验证码',passkey:'Passkey'};
+  if(!(confirm((enable?'开启':'关闭')+'「'+names[method]+'」作为两步验证方式？')))return;
+  try{
+    const r=await apiFetch('/api/2fa/method',{method:'POST',body:JSON.stringify({method,enable,password:pw})});
+    settingsMsg(r.error||(enable?'已开启':'已关闭'),!r.error);
     if(!r.error)loadProfile(currentUser);
   }catch(e){settingsMsg(e.message,false)}
 }

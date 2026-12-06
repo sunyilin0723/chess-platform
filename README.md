@@ -40,6 +40,7 @@
   - 个人页可绑定/换绑邮箱；忘记密码凭已绑邮箱验证码重置（重置后吊销全部登录态）
   - 无密码模式：**开/关均需邮箱验证码**；开启后禁用密码登录，关闭时必须重新设置密码
   - **Passkey（WebAuthn）**：登录页指纹/面容/Windows Hello 一键登录；个人页可添加/删除（最多10个），依赖 `@simplewebauthn/server`（未安装时服务器可启动，调用接口才报错）
+  - **两步验证（2FA）**：密码登录后追加第二因子，可同时开启多种——TOTP 验证器 App（RFC 6238，二维码依赖可选 `qrcode`，未装则手动输密钥）/ 邮箱验证码 / Passkey；设置改动需当前密码确认，5 分钟票据一次性
 - **Elo 天梯积分**
   - 四种棋类分开计分（五子棋/围棋/中国象棋/国际象棋各自独立）
   - 初始 1200 分，K=32；平局双方按 S=0.5 结算
@@ -395,6 +396,12 @@ node server.js
 | POST | /api/passkey/login/options | Passkey 登录挑战（按用户名/邮箱） |
 | POST | /api/passkey/login/verify | Passkey 登录验证并签发 token |
 | POST | /api/passkey/delete | 删除 Passkey（需登录） |
+| POST | /api/login/2fa | 两步验证（totp/email + 票据换 token） |
+| POST | /api/login/2fa/passkey-options | 两步验证 Passkey 挑战 |
+| POST | /api/login/2fa/passkey | 两步验证 Passkey 断言换 token |
+| POST | /api/2fa/totp/setup | 生成 TOTP 密钥与二维码（需登录） |
+| POST | /api/2fa/totp/verify | 验证并开启 TOTP（需当前密码） |
+| POST | /api/2fa/method | 开关邮箱/Passkey 两步验证方式（需当前密码） |
 | POST | /api/logout | 登出 |
 | GET | /api/me | 当前用户信息 |
 | GET | /api/profile/:username | 用户资料（含分棋类积分） |

@@ -17,6 +17,13 @@ const userSchema = new mongoose.Schema({
     label: { type: String, default: 'Passkey' },
     createdAt: { type: String, default: () => new Date().toISOString() },
   }],
+  // 两步验证（密码登录后的第二因子，可多选）
+  twoFA: {
+    totpEnabled: { type: Boolean, default: false },
+    totpSecret: { type: String, default: null },
+    emailEnabled: { type: Boolean, default: false },
+    passkeyEnabled: { type: Boolean, default: false },
+  },
   wins: { type: Number, default: 0 },
   losses: { type: Number, default: 0 },
   games: { type: Number, default: 0 },

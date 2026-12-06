@@ -190,10 +190,94 @@ async function doLogin(){
   else if(!password)return authError('请输入密码');
   try{const d=await apiFetch('/api/login',{method:'POST',body:JSON.stringify(loginCodeMode?{username,code}:{username,password})});
   if(d.error)return authError(d.error);
+  if(d.need2fa){openTwofa(d);return;}
   token=d.token;currentUser=d.username;localStorage.setItem('gomoku_token',token);localStorage.setItem('gomoku_user',currentUser);
   sessionStorage.removeItem('guest_session');guestMode=false;setGuestUI(false);
   document.getElementById('lobby-greeting').textContent='欢迎，'+currentUser;loadNotifs();showView('lobby');
   }catch(e){authError(e.message)}
+}
+// ---- 两步验证登录弹窗 ----
+let tfaTicket='',tfaMethod='';
+function openTwofa(d){
+  tfaTicket=d.ticket||'';tfaMethod='';
+  document.getElementById('twoFA-dialog').style.display='flex';
+  document.getElementById('tfa-error').textContent='';
+  document.getElementById('tfa-code-row').style.display='none';
+  document.getElementById('tfa-passkey-row').style.display='none';
+  document.getElementById('tfa-code').value='';
+  const box=document.getElementById('tfa-methods');box.innerHTML='';
+  const names={totp:'验证器 App',email:'邮箱验证码',passkey:'Passkey'};
+  (d.methods||[]).forEach(m=>{
+    const b=document.createElement('button');
+    b.textContent=names[m]||m;
+    b.style.cssText='padding:10px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-input);color:var(--text-primary);cursor:pointer;font-size:14px';
+    b.onclick=()=>selectTfaMethod(m);
+    box.appendChild(b);
+  });
+}
+function selectTfaMethod(m){
+  tfaMethod=m;
+  document.getElementById('tfa-code-row').style.display=m==='passkey'?'none':'block';
+  document.getElementById('tfa-send-btn').style.display=m==='email'?'':'none';
+  document.getElementById('tfa-passkey-row').style.display=m==='passkey'?'block':'none';
+  document.getElementById('tfa-code').value='';
+  document.getElementById('tfa-error').textContent='';
+}
+function tfaError(m){document.getElementById('tfa-error').textContent=m}
+function closeTwofa(){document.getElementById('twoFA-dialog').style.display='none';tfaTicket='';tfaMethod=''}
+async function tfaSendEmail(){
+  try{
+    const d=await apiFetch('/api/send-code',{method:'POST',body:JSON.stringify({scene:'2fa',ticket:tfaTicket})});
+    if(d.error)return tfaError(d.error);
+    tfaError('');tfaError('');
+    const btn=document.getElementById('tfa-send-btn');let n=60;btn.disabled=true;btn.textContent='60秒';
+    const timer=setInterval(()=>{if(--n<=0){clearInterval(timer);btn.disabled=false;btn.textContent='发送验证码';return}btn.textContent=n+'秒'},1000);
+  }catch(e){tfaError(e.message)}
+}
+async function tfaSubmit(){
+  if(!tfaMethod)return tfaError('请先选择验证方式');
+  if(tfaMethod==='passkey')return tfaPasskey();
+  const code=document.getElementById('tfa-code').value.trim();
+  if(!code)return tfaError('请输入验证码');
+  try{
+    const d=await apiFetch('/api/login/2fa',{method:'POST',body:JSON.stringify({ticket:tfaTicket,method:tfaMethod,code})});
+    if(d.error)return tfaError(d.error);
+    finishTwofaLogin(d);
+  }catch(e){tfaError(e.message)}
+}
+async function tfaPasskey(){
+  if(!(window.PublicKeyCredential&&navigator.credentials&&navigator.credentials.get))return tfaError('当前浏览器不支持 Passkey');
+  try{
+    const opts=await apiFetch('/api/login/2fa/passkey-options',{method:'POST',body:JSON.stringify({ticket:tfaTicket})});
+    let publicKey;
+    if(PublicKeyCredential.parseRequestOptionsFromJSON){
+      publicKey=PublicKeyCredential.parseRequestOptionsFromJSON(opts);
+    }else{
+      publicKey={...opts,challenge:b64urlToBuf(opts.challenge),
+        allowCredentials:(opts.allowCredentials||[]).map(c=>({...c,id:b64urlToBuf(c.id)}))};
+    }
+    const cred=await navigator.credentials.get({publicKey});
+    if(!cred)return;
+    const response={
+      id:cred.id,rawId:bufToB64url(cred.rawId),type:cred.type,
+      clientExtensionResults:cred.getClientExtensionResults(),
+      response:{
+        clientDataJSON:bufToB64url(cred.response.clientDataJSON),
+        authenticatorData:bufToB64url(cred.response.authenticatorData),
+        signature:bufToB64url(cred.response.signature),
+        userHandle:cred.response.userHandle?bufToB64url(cred.response.userHandle):undefined,
+      },
+    };
+    const d=await apiFetch('/api/login/2fa/passkey',{method:'POST',body:JSON.stringify({ticket:tfaTicket,response})});
+    if(d.error)return tfaError(d.error);
+    finishTwofaLogin(d);
+  }catch(e){tfaError((e&&e.name==='NotAllowedError')?'Passkey 验证已取消或超时':(e.message||'Passkey 验证失败'))}
+}
+function finishTwofaLogin(d){
+  closeTwofa();
+  token=d.token;currentUser=d.username;localStorage.setItem('gomoku_token',token);localStorage.setItem('gomoku_user',currentUser);
+  sessionStorage.removeItem('guest_session');guestMode=false;setGuestUI(false);
+  document.getElementById('lobby-greeting').textContent='欢迎，'+currentUser;loadNotifs();showView('lobby');
 }
 // ---- 邮箱验证码（注册/登录/找回共用） ----
 let loginCodeMode=false;

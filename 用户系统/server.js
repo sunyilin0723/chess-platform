@@ -68,6 +68,18 @@ const { createChessBoard, getChessMoves, chessFindKing, chessIsAttacked, chessIn
 const { createIntlChessBoard, intlPieceColor, getIntlChessLegalMoves, intlHasLegalMoves, makeIntlMove, intlCheck, intlCheckmate, intlStalemate, intlPositionKey, intlUpdateDrawState, intlGetAIMove } = require('./game/intl_chess');
 const { sendCode, verifyCode, normEmail } = require('./email_codes');
 const { rpConfig, loadSWA, saveChallenge, takeChallenge } = require('./passkey');
+const { genSecret, verifyTotp, otpauthURI, qrDataURL, createTicket, peekTicket, consumeTicket, saveTotpPending, takeTotpPending } = require('./two_fa');
+
+// 该用户当前可用的两步验证方式（过滤掉已失效的：如 Passkey 被删光、邮箱解绑）
+function available2FAMethods(user) {
+  const m = [];
+  const tf = user.twoFA;
+  if (!tf) return m;
+  if (tf.totpEnabled && tf.totpSecret) m.push('totp');
+  if (tf.emailEnabled && user.email) m.push('email');
+  if (tf.passkeyEnabled && (user.passkeys || []).length) m.push('passkey');
+  return m;
+}
 
 // 中间件
 app.use((req, res, next) => {
@@ -457,11 +469,20 @@ app.get('/api/turnstile-key', (req, res) => {
 // ==================== 邮箱验证码发送 ====================
 app.post('/api/send-code', async (req, res) => {
   try {
-    const { email, scene, turnstileToken } = req.body || {};
+    const { email, scene, turnstileToken, ticket } = req.body || {};
+    if (!['register', 'bind', 'reset', 'login', 'passwordless', '2fa'].includes(scene)) return res.json({ error: '无效场景' });
+    // 2FA 场景：凭登录票据发码（密码已过、票据即门禁），无需 Turnstile，邮箱从票据推导
+    if (scene === '2fa') {
+      const t = peekTicket(ticket);
+      if (!t) return res.json({ error: '验证已过期，请重新登录' });
+      const u = await User.findOne({ username: t.username });
+      if (!u || !u.email) return res.json({ error: '该账号未绑定邮箱' });
+      await sendCode(u.email, '2fa');
+      return res.json({ ok: true });
+    }
     const em = normEmail(email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return res.json({ error: '邮箱格式不正确' });
-    if (!['register', 'bind', 'reset', 'login', 'passwordless'].includes(scene)) return res.json({ error: '无效场景' });
-    // 所有发码场景统一人机验证（未配置 secret 时自动通过）
+    // 其余发码场景统一人机验证（未配置 secret 时自动通过）
     if (!(await verifyTurnstile(turnstileToken))) return res.json({ error: '人机验证失败，请重试' });
     if (scene === 'bind' || scene === 'passwordless') {
       // 绑定/开关无密码模式：要求登录态，验证码只发给本人绑定的邮箱
@@ -555,8 +576,84 @@ app.post('/api/login', async (req, res) => {
       if (user.passwordless) return res.json({ error: '已开启无密码模式，请使用验证码登录' });
       const ok = await verifyPw(user.password, password);
       if (!ok) return res.json({ error: '密码错误' });
+      // 密码通过且开启了两步验证 → 不直接发 token，返回待验证票据
+      const methods = available2FAMethods(user);
+      if (methods.length) return res.json({ need2fa: true, ticket: createTicket(user.username), methods });
     }
     // 软删除账号凭正确密码/验证码重新登录成功 → 自动恢复正常状态
+    if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
+    const token = genToken();
+    await Token.create({ token, username: user.username });
+    res.json({ token, username: user.username, passwordless: !!user.passwordless });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ---- 两步验证：密码后的第二因子（TOTP / 邮箱验证码） ----
+app.post('/api/login/2fa', async (req, res) => {
+  try {
+    const { ticket, method, code } = req.body || {};
+    const t = peekTicket(ticket);
+    if (!t) return res.json({ error: '验证已过期，请重新登录' });
+    const user = await User.findOne({ username: t.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    if (!available2FAMethods(user).includes(method)) return res.json({ error: '该验证方式不可用' });
+    if (method === 'totp') {
+      if (!verifyTotp(user.twoFA.totpSecret, code)) return res.json({ error: '验证码错误或已过期' });
+    } else if (method === 'email') {
+      if (!verifyCode(user.email, '2fa', code)) return res.json({ error: '验证码错误或已过期' });
+    } else {
+      return res.json({ error: '无效验证方式' });
+    }
+    consumeTicket(ticket);
+    if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
+    const token = genToken();
+    await Token.create({ token, username: user.username });
+    res.json({ token, username: user.username, passwordless: !!user.passwordless });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ---- 两步验证：Passkey 作为第二因子 ----
+app.post('/api/login/2fa/passkey-options', async (req, res) => {
+  try {
+    const t = peekTicket((req.body || {}).ticket);
+    if (!t) return res.json({ error: '验证已过期，请重新登录' });
+    const user = await User.findOne({ username: t.username });
+    if (!user || !user.passkeys || !user.passkeys.length) return res.json({ error: '该账号没有可用 Passkey' });
+    const { rpID } = rpConfig();
+    const options = await loadSWA().generateAuthenticationOptions({
+      rpID,
+      allowCredentials: user.passkeys.map(p => ({ id: p.credentialId, transports: p.transports })),
+      userVerification: 'preferred',
+      timeout: 60000,
+    });
+    saveChallenge(t.username, options.challenge, '2fa');
+    res.json(options);
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+app.post('/api/login/2fa/passkey', async (req, res) => {
+  try {
+    const { ticket, response } = req.body || {};
+    const t = peekTicket(ticket);
+    if (!t) return res.json({ error: '验证已过期，请重新登录' });
+    const challenge = takeChallenge(t.username, '2fa');
+    if (!challenge) return res.json({ error: '验证已过期，请重试' });
+    const user = await User.findOne({ username: t.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    const cred = (user.passkeys || []).find(p => p.credentialId === response.id);
+    if (!cred) return res.json({ error: 'Passkey 不存在' });
+    const { rpID, origins } = rpConfig();
+    const result = await loadSWA().verifyAuthenticationResponse({
+      response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpID,
+      credential: { id: cred.credentialId, publicKey: new Uint8Array(cred.publicKey), counter: cred.counter || 0, transports: cred.transports },
+      requireUserVerification: false,
+    });
+    if (!result.verified) return res.json({ error: 'Passkey 验证失败' });
+    await User.updateOne(
+      { username: user.username, 'passkeys.credentialId': cred.credentialId },
+      { $set: { 'passkeys.$.counter': result.authenticationInfo.newCounter } },
+    );
+    consumeTicket(ticket);
     if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
     const token = genToken();
     await Token.create({ token, username: user.username });
@@ -581,6 +678,11 @@ app.get('/api/me', async (req, res) => {
   res.json({
     username: t.username, email: user.email || '', passwordless: !!user.passwordless,
     passkeys: (user.passkeys || []).map(p => ({ credentialId: p.credentialId, label: p.label, createdAt: p.createdAt })),
+    twoFA: {
+      totp: !!(user.twoFA && user.twoFA.totpEnabled && user.twoFA.totpSecret),
+      email: !!(user.twoFA && user.twoFA.emailEnabled && user.email),
+      passkey: !!(user.twoFA && user.twoFA.passkeyEnabled && (user.passkeys || []).length),
+    },
   });
 });
 
@@ -861,6 +963,53 @@ app.post('/api/passkey/delete', authMiddleware, async (req, res) => {
     const { credentialId } = req.body || {};
     if (!credentialId) return res.json({ error: '缺少 credentialId' });
     await User.updateOne({ username: req.username }, { $pull: { passkeys: { credentialId } } });
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ==================== 两步验证设置（改动均需当前密码确认） ====================
+app.post('/api/2fa/totp/setup', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    const secret = genSecret();
+    saveTotpPending(req.username, secret);
+    const uri = otpauthURI(secret, user.username, '棋类对战');
+    const qr = await qrDataURL(uri); // qrcode 未安装时为空 → 前端手动输密钥
+    res.json({ secret, qr });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+app.post('/api/2fa/totp/verify', authMiddleware, async (req, res) => {
+  try {
+    const { code, password } = req.body || {};
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    if (!(await verifyPw(user.password, password))) return res.json({ error: '密码错误' });
+    const secret = takeTotpPending(req.username);
+    if (!secret) return res.json({ error: '设置已过期，请重新获取' });
+    if (!verifyTotp(secret, code)) return res.json({ error: '验证码错误或已过期' });
+    await User.updateOne({ username: req.username }, { 'twoFA.totpEnabled': true, 'twoFA.totpSecret': secret });
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// 开关邮箱/Passkey 方式；TOTP 只允许关闭（开启走 setup+verify）
+app.post('/api/2fa/method', authMiddleware, async (req, res) => {
+  try {
+    const { method, enable, password } = req.body || {};
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    if (!(await verifyPw(user.password, password))) return res.json({ error: '密码错误' });
+    if (!['totp', 'email', 'passkey'].includes(method)) return res.json({ error: '无效方式' });
+    if (enable && method === 'totp') return res.json({ error: '请先完成验证器 App 设置' });
+    if (method === 'email' && enable && !user.email) return res.json({ error: '请先绑定邮箱' });
+    if (method === 'passkey' && enable && !(user.passkeys || []).length) return res.json({ error: '请先添加 Passkey' });
+    if (method === 'totp') {
+      await User.updateOne({ username: req.username }, { 'twoFA.totpEnabled': false, 'twoFA.totpSecret': null });
+    } else {
+      await User.updateOne({ username: req.username }, { ['twoFA.' + method + 'Enabled']: !!enable });
+    }
     res.json({ ok: true });
   } catch (e) { res.json({ error: e.message }); }
 });
