@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const userSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true },
   password: { type: String, required: true },
+  // 密码是否为系统随机生成（OAuth 自动注册）：用户改密/找回后置回 false
+  pwAuto: { type: Boolean, default: false },
   // 绑定邮箱（sparse unique：无邮箱的文档不进索引；禁止 default:null，null 会撞唯一索引）
   email: { type: String, unique: true, sparse: true },
   // 无密码模式：开启后可用「邮箱+验证码」登录
@@ -23,6 +25,11 @@ const userSchema = new mongoose.Schema({
     totpSecret: { type: String, default: null },
     emailEnabled: { type: Boolean, default: false },
     passkeyEnabled: { type: Boolean, default: false },
+  },
+  // OAuth 第三方账号绑定（uid 按提供商存）
+  oauth: {
+    github: { type: String, default: null },
+    qq: { type: String, default: null },
   },
   wins: { type: Number, default: 0 },
   losses: { type: Number, default: 0 },

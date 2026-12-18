@@ -67,6 +67,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   updateNotifyBtn();
   // 初始化棋类选择滑块
   initGameSlider();
+  // OAuth 登录按钮（按服务端配置显示）
+  loadOauthProviders();
   // 默认选中五子棋，显示禁手选项
   selectGame('gomoku',document.querySelector('.game-slider-item.selected'));
   // 动态插入「返回对局」导航入口（对局存活时显示）
@@ -446,6 +448,22 @@ async function logout(){
   showView('auth')
 }
 async function checkLogin(){
+  // OAuth 回跳：URL 携带 token/错误/绑定结果时先处理并清理参数
+  let oauthErr='',oauthBound='';
+  try{
+    const q=new URLSearchParams(location.search);
+    if(q.get('oauth_token')){
+      token=q.get('oauth_token')||'';
+      const u=q.get('oauth_user')||'';
+      if(u){currentUser=u;localStorage.setItem('gomoku_user',u);}
+      localStorage.setItem('gomoku_token',token);
+      sessionStorage.removeItem('guest_session');guestMode=false;
+    }
+    if(q.get('error'))oauthErr=decodeURIComponent(q.get('error'));
+    if(q.get('oauth_bound'))oauthBound=q.get('oauth_bound');
+    if([...q.keys()].length)history.replaceState(null,'',location.pathname);
+  }catch{}
+  if(oauthErr)alert(oauthErr);
   // 游客会话优先（sessionStorage，关标签即失效）
   try{
     const gs=sessionStorage.getItem('guest_session');
@@ -469,6 +487,7 @@ async function checkLogin(){
     // 按当前 URL 路由（支持直接访问 /leaderboard、/profile 等）
     let target=viewForPath(location.pathname);
     if(target==='auth')target='lobby'; // 已登录访问 /login → 大厅
+    if(oauthBound){target='profile';alert('绑定成功：'+(oauthBound==='github'?'GitHub':'QQ'));}
     showView(target);
   }catch{showView('auth')}
 }
@@ -486,6 +505,21 @@ function setGuestUI(on){
     if(pve)selectMode('pve',pve);
     if(selectedDifficulty==='dynamic'){const eb=document.querySelector('#ai-difficulty button');if(eb)selectDifficulty('easy',eb);}
   }
+}
+// ---- OAuth 第三方登录 ----
+function oauthLogin(p){
+  location.href='/api/oauth/'+p+'/start?ret='+encodeURIComponent(location.pathname||'/login');
+}
+async function loadOauthProviders(){
+  try{
+    const d=await apiFetch('/api/oauth/providers');
+    const row=document.getElementById('oauth-login-row');
+    if(!row)return;
+    const g=document.getElementById('oauth-github'),q=document.getElementById('oauth-qq');
+    if(g)g.style.display=d.github?'':'none';
+    if(q)q.style.display=d.qq?'':'none';
+    row.style.display=(d.github||d.qq)?'flex':'none';
+  }catch{}
 }
 function startGuestMode(){
   const ni=document.getElementById('guest-nick');

@@ -41,6 +41,7 @@
   - 无密码模式：**开/关均需邮箱验证码**；开启后禁用密码登录，关闭时必须重新设置密码
   - **Passkey（WebAuthn）**：登录页指纹/面容/Windows Hello 一键登录；个人页可添加/删除（最多10个），依赖 `@simplewebauthn/server`（未安装时服务器可启动，调用接口才报错）
   - **两步验证（2FA）**：密码登录后追加第二因子，可同时开启多种——TOTP 验证器 App（RFC 6238，二维码依赖可选 `qrcode`，未装则手动输密钥）/ 邮箱验证码 / Passkey；设置改动需当前密码确认，5 分钟票据一次性
+  - **OAuth 第三方登录**：GitHub / QQ 互联（授权码流程，密钥仅存服务端）；首次登录自动注册（随机密码、昵称清洗去重），个人页可绑定/解绑（解绑需密码，防锁死校验）；未配置的提供商按钮自动隐藏
 - **Elo 天梯积分**
   - 四种棋类分开计分（五子棋/围棋/中国象棋/国际象棋各自独立）
   - 初始 1200 分，K=32；平局双方按 S=0.5 结算
@@ -402,6 +403,11 @@ node server.js
 | POST | /api/2fa/totp/setup | 生成 TOTP 密钥与二维码（需登录） |
 | POST | /api/2fa/totp/verify | 验证并开启 TOTP（需当前密码） |
 | POST | /api/2fa/method | 开关邮箱/Passkey 两步验证方式（需当前密码） |
+| GET | /api/oauth/providers | 已配置的 OAuth 提供商（github/qq 布尔） |
+| GET | /api/oauth/:provider/start | 发起 OAuth 授权（?mode=bind&bt=票据 进入绑定模式） |
+| GET | /api/oauth/:provider/callback | OAuth 回调（换 token/绑定，防开放重定向） |
+| POST | /api/oauth/bind-ticket | 换取一次性绑定票据（需登录） |
+| POST | /api/oauth/unbind | 解绑第三方账号（需当前密码） |
 | POST | /api/logout | 登出 |
 | GET | /api/me | 当前用户信息 |
 | GET | /api/profile/:username | 用户资料（含分棋类积分） |

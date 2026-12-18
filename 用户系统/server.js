@@ -69,6 +69,7 @@ const { createIntlChessBoard, intlPieceColor, getIntlChessLegalMoves, intlHasLeg
 const { sendCode, verifyCode, normEmail } = require('./email_codes');
 const { rpConfig, loadSWA, saveChallenge, takeChallenge } = require('./passkey');
 const { genSecret, verifyTotp, otpauthURI, qrDataURL, createTicket, peekTicket, consumeTicket, saveTotpPending, takeTotpPending } = require('./two_fa');
+const { providerEnabled, redirectUri: oauthRedirectUri, safeRet, getAuthorizeUrl, createState, takeState, createBindTicket, takeBindTicket, githubIdentity, qqIdentity, sanitizeNickname } = require('./oauth');
 
 // 该用户当前可用的两步验证方式（过滤掉已失效的：如 Passkey 被删光、邮箱解绑）
 function available2FAMethods(user) {
@@ -309,7 +310,9 @@ async function joinAsPlayer(ws, room, name, token) {
 
   // 开局设置只在对局未开始时执行（防止中途重连重复 push AI / 重发 choose_first）
   const humanCount = room.players.filter(p => !p.isAI).length;
-  if (room.mode === 'pve' && humanCount === 1 && !room.players.some(p => p.isAI) && !room.started) {
+  if (room.mode === 'pve' && humanCount === 1 && !room.started) {
+    // 同一房间重开：清掉上一局残留的 AI 座位，否则不会再补 AI 导致开不了局
+    room.players = room.players.filter(p => !p.isAI);
     const aiColor = color === 1 ? 2 : 1;
     room.aiColor = aiColor;
     await resolveAiLevel(room); // 动态Elo：按玩家积分每100分一档设置
@@ -528,6 +531,13 @@ function guestTicketPayload(ws, name) {
   return t && Date.now() <= t.exp ? { guestTicket: t.ticket } : {};
 }
 
+// ==================== 在线匹配队列（App/通用） ====================
+// gameType → [{ ws, exp, timerSeconds }]；配对成功双方收 matched 后各自走正常 join 进房
+const matchQueue = new Map();
+function dequeueWs(ws) {
+  for (const [gt, q] of matchQueue) matchQueue.set(gt, q.filter(e => e.ws !== ws));
+}
+
 // ==================== 认证路由 ====================
 app.post('/api/register', async (req, res) => {
   try {
@@ -683,6 +693,7 @@ app.get('/api/me', async (req, res) => {
       email: !!(user.twoFA && user.twoFA.emailEnabled && user.email),
       passkey: !!(user.twoFA && user.twoFA.passkeyEnabled && (user.passkeys || []).length),
     },
+    oauth: { github: !!(user.oauth && user.oauth.github), qq: !!(user.oauth && user.oauth.qq) },
   });
 });
 
@@ -708,6 +719,33 @@ app.get('/api/leaderboard', async (req, res) => {
   }));
   list.sort((a, b) => b.rating - a.rating || b.games - a.games);
   res.json(list.slice(0, 20));
+});
+
+// ==================== AI 引擎列表与下载（App 用；引擎文件放 用户系统/engines/，命名 {gameType}-{名称}.{ext}） ====================
+app.get('/api/engines', (req, res) => {
+  try {
+    const dir = path.join(__dirname, 'engines');
+    if (!fs.existsSync(dir)) return res.json({ engines: [] });
+    const files = fs.readdirSync(dir).filter(f => !f.startsWith('.') && fs.statSync(path.join(dir, f)).isFile());
+    res.json({
+      engines: files.map(f => {
+        const st = fs.statSync(path.join(dir, f));
+        return {
+          name: f,
+          gameType: f.includes('-') ? f.split('-')[0] : '',
+          size: st.size,
+          url: '/api/engines/' + encodeURIComponent(f),
+        };
+      }),
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/engines/:file', (req, res) => {
+  const dir = path.join(__dirname, 'engines');
+  const fp = path.join(dir, path.basename(req.params.file)); // basename 防目录穿越
+  if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) return res.status(404).json({ error: '引擎不存在' });
+  res.download(fp);
 });
 
 // ==================== 用户资料 ====================
@@ -799,7 +837,7 @@ app.post('/api/change-password', authMiddleware, async (req, res) => {
   const ok = await verifyPw(user.password, oldPassword);
   if (!ok) return res.json({ error: '原密码错误' });
   const hashedPw = await hashPw(newPassword);
-  await User.updateOne({ username: req.username }, { password: hashedPw });
+  await User.updateOne({ username: req.username }, { password: hashedPw, pwAuto: false });
   res.json({ ok: true });
 });
 
@@ -830,7 +868,7 @@ app.post('/api/forgot-password', async (req, res) => {
     const user = await User.findOne({ email: em });
     // 统一错误防枚举（不区分「邮箱不存在」与「验证码错误」）
     if (!user || !verifyCode(em, 'reset', code)) return res.json({ error: '验证码错误或已过期' });
-    await User.updateOne({ username: user.username }, { password: await hashPw(newPassword) });
+    await User.updateOne({ username: user.username }, { password: await hashPw(newPassword), pwAuto: false });
     await Token.deleteMany({ username: user.username }); // 重置密码后吊销全部登录态
     res.json({ ok: true });
   } catch (e) { res.json({ error: e.message }); }
@@ -849,7 +887,7 @@ app.post('/api/toggle-passwordless', authMiddleware, async (req, res) => {
       res.json({ ok: true, passwordless: true });
     } else {
       if (!newPassword || newPassword.length < 4) return res.json({ error: '关闭时需设置新密码（至少4位）' });
-      await User.updateOne({ username: req.username }, { passwordless: false, password: await hashPw(newPassword) });
+      await User.updateOne({ username: req.username }, { passwordless: false, password: await hashPw(newPassword), pwAuto: false });
       res.json({ ok: true, passwordless: false });
     }
   } catch (e) { res.json({ error: e.message }); }
@@ -1010,6 +1048,95 @@ app.post('/api/2fa/method', authMiddleware, async (req, res) => {
     } else {
       await User.updateOne({ username: req.username }, { ['twoFA.' + method + 'Enabled']: !!enable });
     }
+    res.json({ ok: true });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
+// ==================== OAuth 第三方登录（GitHub / QQ） ====================
+app.get('/api/oauth/providers', (req, res) => {
+  res.json({ github: providerEnabled('github'), qq: providerEnabled('qq') });
+});
+
+// 发起授权：登录模式公开；绑定模式凭一次性票据识别用户（整页跳转带不了 Authorization 头）
+app.get('/api/oauth/:provider/start', (req, res) => {
+  try {
+    const p = req.params.provider;
+    if (!providerEnabled(p)) return res.status(400).send('该登录方式未配置');
+    const mode = req.query.mode === 'bind' ? 'bind' : 'login';
+    let username = '';
+    if (mode === 'bind') {
+      const bt = takeBindTicket(String(req.query.bt || ''));
+      if (!bt) return res.status(400).send('绑定已过期，请回到个人页重试');
+      username = bt.username;
+    }
+    const state = createState(p, mode, username, safeRet(req.query.ret));
+    res.redirect(getAuthorizeUrl(p, oauthRedirectUri(req, p), state));
+  } catch (e) { res.status(500).send('发起授权失败'); }
+});
+
+app.get('/api/oauth/:provider/callback', async (req, res) => {
+  const p = req.params.provider;
+  const fail = (msg) => res.redirect('/login?error=' + encodeURIComponent(msg));
+  try {
+    const st = takeState(String(req.query.state || ''));
+    if (!st || st.provider !== p) return fail('授权状态失效，请重试');
+    if (req.query.error) return fail('授权被取消或拒绝');
+    const code = String(req.query.code || '');
+    if (!code) return fail('授权失败，缺少 code');
+    if (!providerEnabled(p)) return fail('该登录方式未配置');
+    const redirect = oauthRedirectUri(req, p);
+    const ident = p === 'github' ? await githubIdentity(code, redirect) : await qqIdentity(code, redirect);
+
+    if (st.mode === 'bind') {
+      const dup = await User.findOne({ ['oauth.' + p]: ident.uid });
+      if (dup && dup.username !== st.username) return fail('该第三方账号已绑定其他用户');
+      const user = await User.findOne({ username: st.username });
+      if (!user) return fail('用户不存在');
+      await User.updateOne({ username: st.username }, { ['oauth.' + p]: ident.uid });
+      const ret = safeRet(st.ret);
+      return res.redirect(ret + (ret.includes('?') ? '&' : '?') + 'oauth_bound=' + p);
+    }
+
+    // 登录：按第三方 uid 找号，没有则自动注册
+    let user = await User.findOne({ ['oauth.' + p]: ident.uid });
+    if (!user) {
+      // 邮箱若已被其他账号占用则不带邮箱建号（避免唯一索引冲突）
+      let email = ident.email || null;
+      if (email && await User.findOne({ email })) email = null;
+      let base = sanitizeNickname(ident.nickname) || 'user';
+      if (base.length < 2) base = base + '0' + Math.floor(Math.random() * 10);
+      if (/^AI \((简单|普通|困难)\)$/.test(base)) base = 'Q' + base;
+      let name = base;
+      for (let i = 1; await User.findOne({ username: name }); i++) {
+        name = base.slice(0, Math.max(1, 10 - String(i).length)) + i;
+      }
+      const pw = require('crypto').randomBytes(16).toString('hex');
+      user = await User.create({ username: name, password: await hashPw(pw), pwAuto: true, ...(email ? { email } : {}), oauth: { [p]: ident.uid } });
+    }
+    if (user.deletedAt) await User.updateOne({ username: user.username }, { deletedAt: null });
+    const token = genToken();
+    await Token.create({ token, username: user.username });
+    const ret = safeRet(st.ret);
+    res.redirect(ret + (ret.includes('?') ? '&' : '?') + 'oauth_token=' + token + '&oauth_user=' + encodeURIComponent(user.username));
+  } catch (e) { fail(e.message || '第三方登录失败'); }
+});
+
+// 绑定：换一次性票据（整页跳转用 ?bt= 携带）
+app.post('/api/oauth/bind-ticket', authMiddleware, async (req, res) => {
+  res.json({ ticket: createBindTicket(req.username) });
+});
+
+// 解绑（需当前密码；防锁死：仅剩一种登录途径且无邮箱时禁止）
+app.post('/api/oauth/unbind', authMiddleware, async (req, res) => {
+  try {
+    const { provider, password } = req.body || {};
+    if (!['github', 'qq'].includes(provider)) return res.json({ error: '无效方式' });
+    const user = await User.findOne({ username: req.username });
+    if (!user) return res.json({ error: '用户不存在' });
+    if (!(await verifyPw(user.password, password))) return res.json({ error: '密码错误' });
+    const bound = ['github', 'qq'].filter(k => user.oauth && user.oauth[k]);
+    if (bound.length === 1 && !user.email) return res.json({ error: '请先绑定邮箱再解绑，否则可能无法登录' });
+    await User.updateOne({ username: req.username }, { $unset: { ['oauth.' + provider]: 1 } });
     res.json({ ok: true });
   } catch (e) { res.json({ error: e.message }); }
 });
@@ -1179,7 +1306,45 @@ wss.on('connection', (ws) => {
       try { msg = JSON.parse(raw); } catch { return; }
 
       if (msg.type === 'pong') { ws.isAlive = true; return; }
-      if (msg.type !== 'join' && !authenticated) { ws.send(JSON.stringify({ type: 'error', msg: '未认证' })); return; }
+      if (msg.type !== 'join' && msg.type !== 'matchmake' && !authenticated) { ws.send(JSON.stringify({ type: 'error', msg: '未认证' })); return; }
+
+      // ---- 在线匹配：token 认证 → 入队/配对；配对成功发 matched，由客户端发起 join 进房 ----
+      if (msg.type === 'matchmake') {
+        if (!msg.token || !msg.name) { ws.send(JSON.stringify({ type: 'error', msg: '请先登录' })); ws.close(); clearTimeout(authTimer); return; }
+        try {
+          const tokenDoc = await Token.findOne({ token: msg.token });
+          if (!tokenDoc || tokenDoc.username !== msg.name) { ws.send(JSON.stringify({ type: 'error', msg: '认证失败' })); ws.close(); clearTimeout(authTimer); return; }
+        } catch { ws.send(JSON.stringify({ type: 'error', msg: '认证失败' })); ws.close(); clearTimeout(authTimer); return; }
+        authenticated = true; clearTimeout(authTimer);
+        const ban = await isBanned(msg.name);
+        if (ban.banned) { ws.send(JSON.stringify({ type: 'error', msg: '账号已被封禁' })); return; }
+        ws._onlineUser = msg.name;
+        if (!onlineUsers.has(msg.name)) onlineUsers.set(msg.name, new Set());
+        onlineUsers.get(msg.name).add(ws);
+        const gt = ['gomoku', 'go', 'chess', 'intl_chess'].includes(msg.gameType) ? msg.gameType : 'gomoku';
+        let tSec = Math.floor(Number(msg.timerSeconds));
+        if (!Number.isFinite(tSec) || tSec < 0 || (tSec > 0 && (tSec < 10 || tSec > 3600))) tSec = 0;
+        dequeueWs(ws); // 同连接重新排队
+        const now = Date.now();
+        const alive = (matchQueue.get(gt) || []).filter(e => now - e.exp < 60000 && e.ws.readyState === 1);
+        const opp = alive.find(e => e.ws !== ws);
+        if (opp) {
+          matchQueue.set(gt, alive.filter(e => e.ws !== opp));
+          const roomId = 'mm_' + now.toString(36) + Math.random().toString(36).slice(2, 7);
+          const payload = JSON.stringify({ type: 'matched', roomId, gameType: gt, timerSeconds: opp.timerSeconds || 0 });
+          ws.send(payload); opp.ws.send(payload);
+        } else {
+          alive.push({ ws, exp: now + 60000, timerSeconds: tSec });
+          matchQueue.set(gt, alive);
+          ws.send(JSON.stringify({ type: 'matchmaking' }));
+        }
+        return;
+      }
+      if (msg.type === 'matchmake_cancel') {
+        dequeueWs(ws);
+        ws.send(JSON.stringify({ type: 'matchmake_cancelled' }));
+        return;
+      }
 
       if (msg.type === 'join') {
         if (msg.guest) {
@@ -2042,6 +2207,7 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     if (ws._pendingJoin) { ws._pendingJoin = null; }
+    dequeueWs(ws); // 离开匹配队列
     // 清理在线登记（重连时新连接已先加入 Set）
     if (ws._onlineUser) {
       const set = onlineUsers.get(ws._onlineUser);

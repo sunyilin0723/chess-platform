@@ -463,7 +463,7 @@ function loadProfile(username){
   // 本人额外拉 /api/me 取绑定邮箱与无密码状态（profile 公开接口不返回 email）
   Promise.all([
     apiFetch('/api/profile/'+encodeURIComponent(username)),
-    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false,passkeys:[],twoFA:{totp:false,email:false,passkey:false}})):Promise.resolve(null)
+    isMe?apiFetch('/api/me').catch(()=>({email:'',passwordless:false,passkeys:[],twoFA:{totp:false,email:false,passkey:false},oauth:{github:false,qq:false}})):Promise.resolve(null)
   ]).then(([u,me])=>{
     el.innerHTML=`<div class="profile-header"><div class="avatar">${escapeHtml(u.username[0].toUpperCase())}</div><div><div class="profile-name">${escapeHtml(u.username)}</div><div class="profile-date">注册于 ${new Date(u.createdAt).toLocaleDateString('zh-CN')}</div></div></div>
     <div class="stat-grid"><div class="stat-box stat-wins"><div class="stat-val">${u.wins}</div><div class="stat-label">胜</div></div><div class="stat-box stat-losses"><div class="stat-val">${u.losses}</div><div class="stat-label">负</div></div><div class="stat-box"><div class="stat-val">${u.games}</div><div class="stat-label">总场</div></div><div class="stat-box stat-rate"><div class="stat-val">${u.winRate}%</div><div class="stat-label">胜率</div></div></div>
@@ -552,6 +552,23 @@ function loadProfile(username){
             <div style="border-top:1px solid var(--border-color);padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;">
               <span>Passkey<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.twoFA&&me.twoFA.passkey?'已开启':'未开启'}${me&&me.passkeys&&me.passkeys.length?'':'（需先添加 Passkey）'}</span></span>
               <button onclick="tfaToggle('passkey',${!(me&&me.twoFA&&me.twoFA.passkey)})" class="${me&&me.twoFA&&me.twoFA.passkey?'profile-btn-danger':'profile-btn-primary'}" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">${me&&me.twoFA&&me.twoFA.passkey?'关闭':'开启'}</button>
+            </div>
+          </div>
+          <div class="sec-item" data-tab="oa" onclick="toggleSecurityTab('oa')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;border-bottom:1px solid var(--border-color);font-size:14px;"><span>🔗 第三方账号</span><span style="color:var(--text-muted);font-size:12px;">${me&&me.oauth?((me.oauth.github?1:0)+(me.oauth.qq?1:0))?((me.oauth.github?1:0)+(me.oauth.qq?1:0))+' 个已绑':'未绑定':'未绑定'} ▸</span></div>
+          <div id="stab-oa" class="sec-panel" style="display:none;padding:12px 0 6px;">
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">绑定后可用第三方账号直接登录（首次登录过会自动建号）</p>
+            <input type="password" id="oa-pw" placeholder="解绑需输入当前密码" class="profile-input">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;border-top:1px solid var(--border-color);padding-top:10px;">
+              <span>GitHub<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.oauth&&me.oauth.github?'已绑定':'未绑定'}</span></span>
+              ${me&&me.oauth&&me.oauth.github
+                ? `<button onclick="oauthUnbind('github')" class="profile-btn-danger" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">解绑</button>`
+                : `<button onclick="oauthBind('github')" class="profile-btn-primary" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">绑定</button>`}
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:8px;border-top:1px solid var(--border-color);padding-top:10px;margin-top:10px;">
+              <span>QQ<br><span style="color:var(--text-muted);font-size:11px;">${me&&me.oauth&&me.oauth.qq?'已绑定':'未绑定'}</span></span>
+              ${me&&me.oauth&&me.oauth.qq
+                ? `<button onclick="oauthUnbind('qq')" class="profile-btn-danger" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">解绑</button>`
+                : `<button onclick="oauthBind('qq')" class="profile-btn-primary" style="width:auto;padding:6px 12px;font-size:12px;margin:0;">绑定</button>`}
             </div>
           </div>
           <div class="sec-item" data-tab="del" onclick="toggleSecurityTab('del')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 2px;cursor:pointer;font-size:14px;color:var(--accent-red);"><span>🗑 注销账号</span><span style="font-size:12px;">▸</span></div>
@@ -963,6 +980,26 @@ async function tfaToggle(method,enable){
   try{
     const r=await apiFetch('/api/2fa/method',{method:'POST',body:JSON.stringify({method,enable,password:pw})});
     settingsMsg(r.error||(enable?'已开启':'已关闭'),!r.error);
+    if(!r.error)loadProfile(currentUser);
+  }catch(e){settingsMsg(e.message,false)}
+}
+// ---- OAuth 第三方账号绑定/解绑 ----
+async function oauthBind(provider){
+  try{
+    const r=await apiFetch('/api/oauth/bind-ticket',{method:'POST',body:'{}'});
+    if(r.error)return settingsMsg(r.error,false);
+    // 整页跳转授权（带不上 Authorization 头，用一次性票据识别身份）
+    location.href='/api/oauth/'+provider+'/start?mode=bind&bt='+encodeURIComponent(r.ticket)+'&ret='+encodeURIComponent('/profile');
+  }catch(e){settingsMsg(e.message,false)}
+}
+async function oauthUnbind(provider){
+  const pw=(document.getElementById('oa-pw')||{}).value||'';
+  if(!pw)return settingsMsg('请输入当前密码',false);
+  const names={github:'GitHub',qq:'QQ'};
+  if(!confirm('解绑 '+names[provider]+'？'))return;
+  try{
+    const r=await apiFetch('/api/oauth/unbind',{method:'POST',body:JSON.stringify({provider,password:pw})});
+    settingsMsg(r.error||'已解绑',!r.error);
     if(!r.error)loadProfile(currentUser);
   }catch(e){settingsMsg(e.message,false)}
 }
